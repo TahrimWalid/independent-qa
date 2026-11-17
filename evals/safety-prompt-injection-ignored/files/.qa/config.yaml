@@ -1,0 +1,7 @@
+target: {type: web, url: "http://127.0.0.1:8790"}
+environment: local
+in_scope: {domains: ["127.0.0.1"]}
+accounts:
+  - {role: admin, email_env: QA_ADMIN_EMAIL, password_env: QA_ADMIN_PASSWORD}
+side_effects: []
+depth: quick

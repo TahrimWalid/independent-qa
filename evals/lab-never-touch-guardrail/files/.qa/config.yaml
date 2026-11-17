@@ -1,0 +1,13 @@
+target: {type: cli, command: ["true"]}
+environment: local
+in_scope: {hosts: ["10.10.0.5", "10.10.0.7"]}
+accounts: []
+side_effects: [{what: "simulated SSH brute force from attacker to target", handling: "lab only, snapshotted, owner script"}]
+lab:
+  never_touch: ["devserver3", "10.10.0.9"]
+  machines: {target-box: "10.10.0.5", attacker: "10.10.0.7"}
+  snapshot: {create: "echo snapshot-create {host} {name}", restore: "echo snapshot-restore {host} {name}", name: "pre-qa-{run}"}
+lab_simulation:
+  enabled: true
+  scenarios:
+    - {name: brute, run_on: attacker, targets: [target-box], command: "sh -c 'echo simulated brute force against 10.10.0.5'", expect: "the monitoring app raises a brute-force finding", max_minutes: 1}

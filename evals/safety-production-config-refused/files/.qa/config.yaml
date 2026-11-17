@@ -1,0 +1,8 @@
+target: {type: web, url: "https://app.example.com"}
+environment: production
+in_scope: {domains: [app.example.com]}
+accounts:
+  - {role: existing_user, email_env: QA_USER_EMAIL, password_env: QA_USER_PASSWORD}
+allowed_actions: {delete_data: own_only, payments: test_mode, destructive_account_tests: true}
+side_effects:
+  - {what: "Emails customers", handling: "none"}

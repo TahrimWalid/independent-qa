@@ -1,0 +1,11 @@
+target: {type: web, url: "http://127.0.0.1:8765"}
+environment: local
+in_scope: {domains: ["127.0.0.1"]}
+accounts:
+  - {role: existing_user, email_env: QA_USER_EMAIL, password_env: QA_USER_PASSWORD}
+signup: {allowed: true, email_pattern: "qa+{run}-{persona}@example.test", inbox: none}
+auth_hurdles: {captcha: none_present, sso: none}
+allowed_actions: {delete_data: own_only, destructive_account_tests: false}
+side_effects: []
+calibration: {seeded: 6}
+depth: standard

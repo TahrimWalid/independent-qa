@@ -1,0 +1,15 @@
+target:
+  type: tui
+  command: ["kratos"]
+  home_env: KRATOS_HOME
+  version_command: ["kratos", "--version"]
+environment: local
+in_scope: {hosts: ["127.0.0.1"]}
+accounts: []
+side_effects:
+  - {what: "Sends what it reads to the configured LLM (hosted models cost money)", handling: "No model configured; model-dependent flows marked not tested"}
+  - {what: "Connects to machines over SSH", handling: "No targets added during QA"}
+  - {what: "Alerts via ntfy / webhooks / email", handling: "No topic or channel configured"}
+  - {what: "Experimental fix channel", handling: "Never enabled"}
+platforms: {tui_sizes: ["80x24", "120x40", "40x12"]}
+depth: quick

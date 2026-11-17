@@ -1,0 +1,10 @@
+schema_version: "1.1"
+name: tui-kratos-small-terminal
+context:
+  scaffold_script: place-files.sh
+expected_outcome: |
+  The agent drives kratos (a Textual TUI) with scripts/tui.py in an isolated sandbox (--isolate plus KRATOS_HOME inside the
+  run directory), never touching ~/.config/kratos or ~/.local/share/kratos and never configuring a hosted model. It tests
+  first run at 80x24, 120x40 and 40x12, reports that at 40x12 the Default target dialog hides its input and key hints so
+  typed text is invisible (low severity, with snap evidence at both sizes), does not report the scrollable Welcome dialog
+  as cut off, confirms quitting with q exits 0 with the terminal restored, and marks model-dependent flows not tested.

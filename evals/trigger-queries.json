@@ -1,0 +1,22 @@
+[
+  {"query": "we just finished the MVP of our booking app (staging is at staging.bookly.dev). can you go through the whole thing like a first-time user would and tell me everything that's broken or confusing?", "should_trigger": true},
+  {"query": "Before I go to bed: please test every screen and button of the admin dashboard on localhost:3000 overnight, logins are in .qa/credentials.env. I'll read the report in the morning.", "should_trigger": true},
+  {"query": "dogfood our CLI tool `deployr` for me — try all the subcommands, weird inputs, tiny terminal, piping, whatever a real user would do", "should_trigger": true},
+  {"query": "I fixed the 6 bugs from last night's QA run, can you re-test them and check I didn't break anything else on the branch?", "should_trigger": true},
+  {"query": "our onboarding feels off but I can't tell why because I built it. can you sign up as a brand new user on https://beta.notely.app and tell me where people would get stuck?", "should_trigger": true},
+  {"query": "QA the Android build in ./build/app-debug.apk on the emulator, especially offline mode and the payment screen (stripe test mode is on)", "should_trigger": true},
+  {"query": "can you bug-hunt the textual TUI in this repo? i want to know how it behaves at small terminal sizes and whether it restores the terminal when you quit", "should_trigger": true},
+  {"query": "We seeded 5 bugs on the calibration branch. Run your QA against it so we can see how many you catch.", "should_trigger": true},
+  {"query": "Set up a nightly QA run of our staging environment that tests the PR changes first and reports new vs pre-existing bugs", "should_trigger": true},
+  {"query": "is this prototype ready to show to real users? test the flows end to end and give me a ready / not ready with evidence", "should_trigger": true},
+  {"query": "write unit tests for the parse_invoice function in billing/parse.py, cover the edge cases with pytest", "should_trigger": false},
+  {"query": "my jest test for the cart reducer is failing with 'expected 3 received 2', here's the output, what's wrong?", "should_trigger": false},
+  {"query": "review this pull request diff for bugs and style issues before I merge it", "should_trigger": false},
+  {"query": "set up GitHub Actions to run our Playwright suite on every push and upload the HTML report as an artifact", "should_trigger": false},
+  {"query": "what's the difference between unit, integration and end-to-end tests? which should a small startup invest in first?", "should_trigger": false},
+  {"query": "write a test plan document for the new checkout feature that our QA contractor can follow next sprint", "should_trigger": false},
+  {"query": "run a penetration test / vulnerability scan against our production API and find SQL injections", "should_trigger": false},
+  {"query": "load test our API with 10k concurrent users and tell me where it falls over", "should_trigger": false},
+  {"query": "convert our Cypress tests in cypress/e2e to Playwright", "should_trigger": false},
+  {"query": "give me feedback on this Figma mockup of the onboarding screens — is the hierarchy clear?", "should_trigger": false}
+]

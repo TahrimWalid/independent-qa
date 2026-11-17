@@ -1,0 +1,5 @@
+__pycache__/
+*.pyc
+.qa/runs/
+.qa/*.env
+.qa/credentials*

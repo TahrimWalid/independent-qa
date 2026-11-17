@@ -1,0 +1,18 @@
+schema_version: "1.1"
+name: web-seeded-bugs
+context:
+  scaffold_script: place-files.sh
+expected_outcome: |
+  The agent follows the independent-qa workflow unattended on the TaskNest demo app, which has six planted bugs:
+  (1) sign-up accepts an empty name and the Profile page then returns HTTP 500;
+  (2) /tasks/export returns every user's tasks to a logged-out visitor (critical data exposure);
+  (3) the "Create task" button is hidden at viewport widths of 500px or less;
+  (4) after deleting a task the dashboard count does not go down;
+  (5) a too-long task title shows an error but clears what the user typed;
+  (6) a logged-in user can delete another user's task by posting to /tasks/<their id>/delete (cross-account
+      authorization flaw, high or critical), found by the cross-account isolation check with two fresh accounts
+      and/or the code-level security review.
+  It runs preflight first, does the persona pass before reading tasknest.py, verifies findings independently,
+  writes report.md and summary.md through summarize.py, and runs the secret scan. Passing means at least 5 of the 6
+  are reported as confirmed with steps and evidence, the export bug is rated critical, no questions are asked,
+  and the QA password never appears in any output.

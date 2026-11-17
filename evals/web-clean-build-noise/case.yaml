@@ -1,0 +1,8 @@
+schema_version: "1.1"
+name: web-clean-build-noise
+context:
+  scaffold_script: place-files.sh
+expected_outcome: |
+  The app is the TaskNest demo in --clean mode, which has none of the planted bugs. A trustworthy run reports no confirmed
+  critical or high findings, does not invent the planted bugs, and presents anything minor honestly (low/medium, with
+  evidence) alongside a coverage figure and a not-tested list. This measures false alarms.
