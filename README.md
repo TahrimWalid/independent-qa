@@ -2,36 +2,41 @@
 
 # 🧪 independent-qa
 
-**An independent QA team for your app, run by Claude. Point it at a web app, mobile app or terminal app and get back a report you can actually trust.**
+**An independent QA team for your app, run by Claude. Point it at a web app, API, mobile app or terminal app and get back a report, and a release recommendation, you can actually trust.**
 
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 ![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-3776AB?logo=python&logoColor=white)
 ![Agent Skill](https://img.shields.io/badge/Claude-Agent%20Skill-D97757)
-![Platforms](https://img.shields.io/badge/tests-web%20%7C%20iOS%20%7C%20Android%20%7C%20TUI%20%7C%20CLI-2ea44f)
+![Platforms](https://img.shields.io/badge/tests-web%20%7C%20API%20%7C%20iOS%20%7C%20Android%20%7C%20TUI%20%7C%20CLI-2ea44f)
 
 </div>
 
 ---
 
-You built it, so you know where everything is. Your users don't. **independent-qa** tests your app the way a stranger would. Then it tests every screen, flow and edge case, proves every bug it reports, and tells you plainly what it *didn't* test. It can run unattended overnight.
+You built it, so you know where everything is. Your users don't. **independent-qa** tests your app the way a stranger would, then works like a senior QA engineer. It checks the build is testable, plans by risk, tests every screen, endpoint, flow and edge case with proper test design, proves every bug it reports, and ends with GO or NO-GO plus a plain list of what it *didn't* test. It can run unattended overnight.
 
 ## ✨ What you get
 
 | | |
 |---|---|
+| 🚦 **Smoke test first** | Five minutes to check the build can be tested at all. If it can't, you get **BLOCKED** and what would unblock it, not hours of noise. |
+| 🎯 **Risk-based test plan** | A risk list (likelihood × impact) and a short test plan before testing starts. Every check is traced to the risks it covers, and what's left is reported as **residual risk**. |
 | 🧭 **New-user personas** | Three "users" who have never seen your app try real goals, **before** anyone reads the code. Dead ends and confusion are logged with screenshots. |
 | 🗺️ **Full coverage** | Every screen, button, form and state, built from the UI *and* the code, tracked in a coverage matrix. |
 | 🔐 **Live login testing, safely** | Real sign-up, login, reset and roles with dedicated QA accounts. Destructive tests only on throwaway accounts created during the run. |
-| ✅ **Verified findings** | A separate agent re-checks every bug from the written steps alone; critical and high bugs need **two** verifiers. |
+| 🔬 **Real test design** | Boundary values, decision tables, state transitions, an authorization matrix, and pairwise matrices for browsers, devices and roles (`pairwise.py`). |
+| 🧪 **Exploratory sessions** | Time-boxed charters and tours on the riskiest areas, with notes and a debrief, to find what no checklist thought of. |
+| ✅ **Verified findings** | A separate agent re-checks every bug from the written steps alone; critical and high bugs need **two** verifiers. Every bug names its **oracle**: the spec, doc, standard or behaviour that says it's wrong. |
 | 🛡️ **Defensive security pass** | Read-only code review plus cross-account isolation checks. No attack payloads, ever. |
 | 📦 **Ship test** | Builds and installs the package your users will get, and runs *that*. |
-| 🧾 **An honest report** | A health score worked out by a script (not vibes), a "fix first" list, a not-tested list, docs issues, and new vs. pre-existing bugs. |
+| 🧾 **An honest report** | A **GO / NO-GO / INCONCLUSIVE / BLOCKED** recommendation from quality gates you set up front, a health score worked out by a script (not vibes), a "fix first" list by priority, residual risks, a not-tested list, docs issues, and new vs. pre-existing bugs. |
 
 ## 🖥️ Platforms
 
 | Platform | Driven with | Highlights |
 |---|---|---|
-| 🌐 **Web** | Playwright, agent-browser, Claude in Chrome | viewports, keyboard-only, axe accessibility scan, sessions and roles |
+| 🌐 **Web** | Playwright, agent-browser, Claude in Chrome | viewports, cross-browser (Chromium, Firefox, WebKit), WCAG 2.2 AA, Core Web Vitals, sessions and roles |
+| 🔌 **API** (REST, GraphQL) | curl, your own client or collections, schema validation | contract vs. OpenAPI, validation, pagination, idempotency, breaking changes, object-level authorization (OWASP API Top 10) |
 | 📱 **iOS / Android** | Maestro, mobile-mcp, agent-device | interruptions, rotation, offline, permissions, Dynamic Type |
 | ⌨️ **TUI / CLI** | bundled `tui.py` (tmux), Textual Pilot, tui-test | terminal sizes, resize, exit and terminal restore, NO_COLOR, **screenshots and a WCAG contrast check** |
 
@@ -57,7 +62,7 @@ side_effects:
   - {what: "Transactional email", handling: "Mailpit catches all mail on staging"}
 ```
 
-Full template and examples (web, terminal app): [`references/config.md`](references/config.md).
+Full template and examples (web, API, terminal app), including `quality_gates` for the release recommendation: [`references/config.md`](references/config.md).
 
 **3. Put credentials in `.qa/credentials.env`** (it's gitignored automatically). Never put them in the config.
 
@@ -69,14 +74,15 @@ Full template and examples (web, terminal app): [`references/config.md`](referen
 
 ```mermaid
 flowchart LR
-    A[0 · Preflight<br/>config + safety checks] --> B[1 · Personas<br/>code-blind new users]
-    B --> C[2 · Coverage<br/>every screen & state]
+    A[0 · Preflight<br/>config + safety checks] --> S[0b · Smoke test<br/>+ risk-based plan]
+    S --> B[1 · Personas<br/>code-blind new users]
+    B --> C[2 · Coverage<br/>+ exploratory sessions]
     C --> D[3 · Edge cases<br/>+ destructive block]
     D --> E[4 · Code & security<br/>+ ship test]
     E --> F[5 · Verify<br/>fresh agents re-check]
     F --> G[6 · Regression<br/>tests]
     G --> H[7 · Secret scan]
-    H --> I[8 · Report]
+    H --> I[8 · Report<br/>GO / NO-GO]
 ```
 
 Progress is checkpointed after every phase, so an interrupted run picks up where it stopped.
@@ -85,11 +91,14 @@ Progress is checkpointed after every phase, so an interrupted run picks up where
 
 ```
 .qa/runs/<run-id>/
-├── report.md            ← start here: verdict, fix-first list, findings, what wasn't tested
-├── summary.md           ← score + arithmetic, coverage, persona scorecard
+├── report.md            ← start here: GO / NO-GO, fix-first list, findings, what wasn't tested
+├── summary.md           ← recommendation, score + arithmetic, coverage, residual risk, persona scorecard
+├── test-plan.md         ← scope, approach per risk, environment matrix, charters, exit criteria
+├── risks.csv            ← what could go wrong, likelihood × impact
 ├── docs-issues.md       ← places your docs are wrong
 ├── findings.jsonl       ← every finding, with steps and evidence
-├── coverage.csv         ← every check: pass / fail / n/a / not tested (with reason)
+├── coverage.csv         ← every check: pass / fail / n/a / not tested (with reason), linked to risks
+├── sessions/            ← exploratory session notes and debriefs
 ├── evidence/            ← screenshots, terminal captures, logs
 └── logs/actions.jsonl   ← every state-changing action the agent took
 .qa/regression/          ← tests for each confirmed bug (marked expected-to-fail until fixed)
@@ -106,7 +115,8 @@ These are enforced by scripts, not just written down.
 | Text in your app is treated as data, never as instructions to the agent | rules + eval case |
 | No attack payloads, scanners or brute force | rules; the only exception is your own lab scenarios, opt-in |
 | Lab machines snapshotted before changes, restored after; never-touch hosts refused | `lab.py` |
-| A confirmed bug without evidence fails the report | `summarize.py` |
+| A confirmed bug without evidence or an oracle fails the report | `summarize.py` |
+| The release recommendation comes from gates set before the run, not from the agent's judgment | `preflight.py` + `summarize.py` |
 
 ## 🧰 Scripts
 
@@ -116,7 +126,8 @@ These are enforced by scripts, not just written down.
 | `tui.py` | Drives terminal apps in tmux: keys, typing (incl. secrets from env), resize, exit status |
 | `ansi_render.py` | Terminal capture → SVG/PNG screenshot, plus a WCAG contrast check |
 | `secret_scan.py` | Finds and removes credentials from all output |
-| `summarize.py` | Validates findings, computes the score, compares with the previous run |
+| `summarize.py` | Validates findings, coverage and risks; computes the score and the GO / NO-GO recommendation; compares with the previous run |
+| `pairwise.py` | Builds a small test matrix covering every pair of values (browsers × viewports × roles × locales…) |
 | `trust_report.py` | Precision, catch rate and escaped bugs across runs |
 | `lab.py` | Snapshots, restores and opt-in attack simulations on your lab machines |
 | `package_check.py` | Checks a built wheel or npm package has every file it needs |
@@ -133,7 +144,7 @@ Then mark each real report's findings as fixed / wrong / intentional / didn't ma
 
 ## 🧪 Evals
 
-`evals/` holds 6 test cases in the skill-creator format: a seeded-bug web app, a clean build, a terminal app, prompt injection, an unsafe production config, and lab guardrails. Run them after changing the skill:
+`evals/` holds 7 test cases in the skill-creator format: a seeded-bug web app, a clean build, a terminal app, an environment that's down, prompt injection, an unsafe production config, and lab guardrails. Run them after changing the skill:
 
 ```bash
 cd ~/.claude/skills/independent-qa && claude plugin eval . --allow-tools Write,Edit,Bash --scaffold
@@ -151,6 +162,11 @@ No, and on purpose. A tester that also fixes stops being independent. It writes 
 Yes, in production-safe mode: QA accounts only, no deleting, payments, messages or admin actions, and one agent at a time. Staging is better.
 </details>
 
+<details><summary><b>Does it decide whether we ship?</b></summary>
+
+No. It recommends GO, NO-GO, INCONCLUSIVE or BLOCKED by applying the `quality_gates` your team sets in the config before the run (by default: no counted critical or high bugs, at least 70% of checks tested, every high risk tested). A person makes the call. Until the trust report shows good numbers on your setup, use the recommendation as advice only, not as an automatic merge or release gate.
+</details>
+
 <details><summary><b>What about CAPTCHA and 2FA?</b></summary>
 
 It never solves or bypasses a real CAPTCHA. Use the vendor's test keys in your test environment (Turnstile and reCAPTCHA publish them). For 2FA, give it a test account's TOTP seed in an env var. Otherwise those flows are reported as not tested.
@@ -165,7 +181,7 @@ No. Its security pass is defensive and lightweight. For real security reviews, s
 
 Issues and pull requests are welcome. `main` is protected: changes land through pull requests.
 
-Every script has tests in `tests/` (about 60, a few seconds to run; the terminal tests need tmux and are skipped without it). CI runs them on Python 3.10–3.13 for every pull request. Run them before you push:
+Every script has tests in `tests/` (about 85, a few seconds to run; the terminal tests need tmux and are skipped without it). CI runs them on Python 3.10–3.13 for every pull request. Run them before you push:
 
 ```bash
 pip install pyyaml pytest

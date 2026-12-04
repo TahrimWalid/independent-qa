@@ -1,6 +1,6 @@
 # Mobile apps (iOS / Android)
 
-Contents: tools · setup · coverage matrix (I SLICED UP FUN) · evidence · regression tests
+Contents: tools · setup · coverage matrix (I SLICED UP FUN) · device matrix · accessibility · evidence · regression tests
 
 ## Tools (first available wins)
 
@@ -35,6 +35,23 @@ This follows Jonathan Kohl's mnemonic I SLICED UP FUN. Add rows to `coverage.csv
 | **F**unction | The same functional, auth and edge-case checks as web (`web.md` Interaction + Auth sections, `edge-cases.md`). |
 | **U**ser scenarios | End-to-end journeys from the persona goals, start to finish, on a fresh install. |
 | **N**etwork | Airplane mode, slow 3G-like conditions (Android emulator network speed / iOS Network Link Conditioner), switching Wi-Fi ↔ cellular mid-request, captive portal. |
+
+## Device matrix
+
+Pick devices and OS versions by risk and by what users actually run (the team's analytics, if available): the oldest supported OS, the newest, the smallest and largest screens, and one mid-range device. When devices × OS versions × orientation × locale multiply, build the matrix with `scripts/pairwise.py` (`test-design.md` §4) and paste it into `test-plan.md`. Combinations you can't run (no physical device, no simulator for that OS) become `not_tested` rows with the reason.
+
+The app's backend is an API: at `standard` depth and above, apply `api.md` §3–4 to the calls the core journeys make (seen in device logs, or from the app's API client code after the persona pass).
+
+## Accessibility
+
+WCAG 2.2 AA applies to mobile apps too (W3C's WCAG2ICT guidance explains how), together with the platform guidelines.
+
+- Screen reader on the key flows: VoiceOver (iOS) and TalkBack (Android). Every control has a name and a role, the reading order makes sense, and nothing is announced as "button" with no name.
+- Tools: Accessibility Inspector (Xcode) and Accessibility Scanner (Android). Their serious issues become findings (`kind: accessibility`).
+- Dynamic Type or font scale at maximum: no clipped or overlapping text, and nothing important cut off.
+- Contrast: 4.5:1 for text, 3:1 for large text and controls.
+- Tap targets: 44×44 pt on iOS and 48×48 dp on Android (platform guidelines); WCAG 2.2's minimum is 24×24 CSS px.
+- Nothing relies on gestures alone: every swipe or drag action has a button alternative (WCAG 2.5.7).
 
 ## Evidence
 

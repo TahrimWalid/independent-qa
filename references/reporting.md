@@ -1,6 +1,6 @@
 # Findings, verification and the report
 
-Contents: findings.jsonl schema · writing a finding · severity · coverage.csv · verification protocol · re-test rounds · report.md template · how the score works · measuring trust over time
+Contents: findings.jsonl schema · writing a finding · severity · coverage.csv · verification protocol · re-test rounds · report.md template · how the score and the release recommendation work · measuring trust over time
 
 ## findings.jsonl (one JSON object per line)
 
@@ -14,9 +14,12 @@ Contents: findings.jsonl schema · writing a finding · severity · coverage.csv
  "where": "First-run setup > Default target dialog",
  "role": "n/a",
  "platform": "tmux 40x12, TERM=xterm-256color",
+ "preconditions": ["First run: no settings saved yet"],
  "steps": ["Start with an empty KRATOS_HOME in a 40x12 terminal", "keys: y", "type: 10.0.0.5"],
  "expected": "Input box and key hints visible or reachable by scrolling",
  "actual": "No input box, hint or scrollbar; typed text only appears after resizing to 80x24",
+ "oracle": "Product: the same dialog shows its input and hints at 80x24; at 40x12 nothing says it is cut off",
+ "workaround": "Enlarge the terminal to at least 60x20 before first run",
  "evidence": ["evidence/qa-001-target-40x12.txt", "evidence/qa-001-target-80x24.txt"],
  "repro": "2/2",
  "verifiers": 1,
@@ -36,16 +39,20 @@ Allowed values for each field:
 | `severity` | critical, high, medium, low |
 | `status` | unverified (while testing), then confirmed, intermittent or not_reproduced |
 | `kind` | functional, ux, accessibility, security, performance, content, data, crash, visual, docs (a document says something that isn't true; these also go into `docs-issues.md`) |
-| `source` | persona, coverage, edge, code, destructive |
+| `source` | persona, coverage, edge, code, destructive, exploratory, api |
 | `repro` | attempts that reproduced it / attempts made, e.g. `2/2`, `1/3` |
 
-Evidence paths are relative to the run directory. `summarize.py` rejects a confirmed finding without steps or with missing evidence files.
+Evidence paths are relative to the run directory. `summarize.py` rejects a confirmed or intermittent finding without steps, without an `oracle`, or with missing evidence files.
 
 The fields below the ones listed in the table are optional, except as noted:
 
 | Field | Meaning |
 |---|---|
+| `oracle` | **Required for confirmed and intermittent findings.** What says the behaviour is wrong: a claim in the docs or requirements, a standard, the product's own behaviour elsewhere, or "Self-evident: …" for crashes and data loss (`test-strategy.md` §5). |
 | `verifiers` | How many **independent** verifiers reproduced it. Confirmed critical/high findings need at least 2. |
+| `preconditions` | A list of what must be true before step 1 (a role, existing data, a setting), so the steps can be followed cold. |
+| `workaround` | One sentence, if users can get around the problem. It lowers priority, not severity. |
+| `priority` | P1–P4, QA's suggestion for the order to fix things in. Leave it out to use the severity's usual one (critical P1 … low P4). If it differs, `priority_reason` is required (`test-strategy.md` §7). |
 | `introduced` | `new` (not on the base build or the previous run), `pre_existing` (already there), or `unknown`. In diff mode, check the base build before blaming the change. |
 | `fingerprint` | A stable key for the same bug across runs: platform:area:screen:symptom. Used by `summarize.py --previous`. |
 | `class` | The pattern, when one bug is an instance of a wider problem. Look for other instances and list them all, so the fix covers the class. |
@@ -56,6 +63,8 @@ The fields below the ones listed in the table are optional, except as noted:
 ## Writing a finding
 
 Keep each finding short and actionable: **what is wrong, what triggers it, and what was expected**. Titles name the symptom and where it happens ("Deleted task still counted on dashboard"), not a guess at the cause. Evidence beats assertion: cite the command output, screenshot, status code or log line. Don't write "probably" in `actual`.
+
+Make each finding stand alone. One problem per finding, the smallest set of steps that reproduces it, the exact data used, and the environment it was seen in (`platform`, `role`). Before filing, search `findings.jsonl` for the same symptom: a second sighting adds evidence to the first finding rather than becoming a duplicate.
 
 ## Severity
 
@@ -68,11 +77,15 @@ Keep each finding short and actionable: **what is wrong, what triggers it, and w
 
 Judge impact on a real user, not how interesting the bug is. Note in the finding when something only happens in an unusual setup.
 
+Severity is not priority. Severity says how bad it is for a user who hits it. Priority says what to fix first, and also weighs reach, visibility and workarounds (`test-strategy.md` §7).
+
 ## coverage.csv
 
-`area,check,result,finding_ids,note`
+`area,check,result,finding_ids,note,risk_ids`
 
 - **result:** `pass | fail | na | not_tested`.
+- **risk_ids:** the risks from `risks.csv` this check covers, separated by spaces (`test-strategy.md` §3). Every risk must be linked to at least one row. A risk you decided not to test gets a `not_tested` row that says why.
+- A note containing a comma must be in double quotes, as usual in CSV.
 - Every `fail` lists its finding id(s), separated by spaces or semicolons.
 - Every `not_tested` has a reason in `note`: "time budget", "captcha blocks testing", "no model configured", "environment unavailable"…
 - `na` is for checks that don't apply (e.g. mouse support in an app with none). Don't use it to hide work that wasn't done.
@@ -109,18 +122,25 @@ Write `<run_dir>/report.md`. Paste `summary.md` (from `summarize.py`) in as the 
 # QA report: <app> · <environment> · <date>
 
 ## Verdict
-2–4 sentences: is this ready for real users? The 3 things to fix first.
+The release recommendation from summary.md (GO / NO-GO / INCONCLUSIVE / BLOCKED), unchanged, and in 2–4 sentences:
+why, the 3 things to fix first, and the biggest residual risks. If you disagree with the computed recommendation,
+say so here, with the reason. Don't change it.
 This is a recommendation. A person owns the decision to ship.
 
 ## Summary
-<summary.md: score + arithmetic, counts, the "Fix first" list (top 10 by severity; `--top N` to change), coverage,
-independence, not-tested list, persona scorecard, model/API spend>
+<summary.md: release recommendation, score + arithmetic, counts, findings by kind, coverage, risks fully tested,
+smoke test, independence, residual risk, not-tested list, persona scorecard, the "Fix first" list (top 10 by
+priority; `--top N` to change), model/API spend>
 
 Docs problems are listed separately in docs-issues.md, which summarize.py writes from the `kind: docs` findings.
 
+## Test strategy
+The risks (risks.csv) and how each high one was tested, the environment matrix that was actually covered, exploratory
+sessions with their charters and one-line debriefs, and where the plan changed during the run and why (test-plan.md).
+
 ## Run details
 - Build: git <sha> (<branch>, dirty: yes/no), app version <...>  (from run.json)
-- Environment, target, depth, duration, tools and versions
+- Smoke test result, environment, target, depth, duration, tools and versions
 - Assumptions made (especially if unattended), side effects and how they were contained
 - Accounts created by this run, and cleanup status
 
@@ -147,12 +167,20 @@ Claude Security already ran, and which of their findings matched.
 Inventory, full coverage matrix, secret-scan result (files redacted/deleted), cleanup list.
 ```
 
-## How the score works
+## How the score and the release recommendation work
 
-`summarize.py` computes the score. Don't compute or change it by hand.
+`summarize.py` computes both. Don't compute or change either by hand.
+
+**Release recommendation** (`test-strategy.md` §6), from the `quality_gates` that `preflight.py` copied into `run.json`:
+- **BLOCKED:** the smoke test failed. No score is given.
+- **NO-GO:** counted findings exceed a `max_*` gate (by default, any counted critical or high).
+- **INCONCLUSIVE:** no finding gate was exceeded, but coverage is below `min_coverage`, or a high risk wasn't fully tested.
+- **GO:** every gate passed.
+
+**Score:**
 
 1. Start at 100.
-2. Subtract per **confirmed or intermittent** finding: critical −25, high −10, medium −3, low −1 (all lows together cost at most −10).
+2. Subtract per **counted** finding (confirmed or intermittent, except security notes below 0.8 confidence): critical −25, high −10, medium −3, low −1 (all lows together cost at most −10).
 3. Subtract 10 more if fewer than 70% of applicable checks were tested.
 4. The score can't go below 0.
 

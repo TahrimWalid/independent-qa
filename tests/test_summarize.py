@@ -12,6 +12,11 @@ def test_valid_run_writes_summary_and_score(tmp_path):
     summary = (run / "summary.md").read_text()
     assert "Health score: 97/100" in summary
     assert "1 × medium = −3" in summary
+    assert "Release recommendation: **GO**" in summary
+    assert "**Counted findings by kind:** functional 1" in summary
+    assert "**Risks fully tested:** high 1/1" in summary
+    assert "**Smoke test:** passed (home page loads; existing_user logs in)" in summary
+    assert "Residual risk" not in summary
     assert (run / "docs-issues.md").exists()
 
 
@@ -138,6 +143,152 @@ def test_trust_report_reads_runs(tmp_path):
     assert p.returncode == 0, p.stdout
     assert "Seeded-bug catch rate: 5/6" in p.stdout
     assert "Reviewed findings: 2" in p.stdout
-    assert "| 01234567 | standard | 94 |" in p.stdout  # QA-003 is a low-confidence note, not counted
+    assert "| 01234567 | standard | GO | 94 |" in p.stdout  # QA-003 is a low-confidence note, not counted
     row = [line for line in p.stdout.splitlines() if line.startswith("| 2026")][0]
-    assert row.split("|")[6].strip() == "2"
+    assert row.split("|")[7].strip() == "2"
+
+
+# --- smoke test, risks, release recommendation, oracle, priority ---------------------------
+
+def test_smoke_test_must_be_recorded(tmp_path):
+    run = make_run(tmp_path, [], ["a,b,pass,,"], extra_run={"smoke": None})
+    p = summarize(run)
+    assert p.returncode == 1
+    assert "'smoke' must record the smoke test" in p.stdout
+
+
+def test_failed_smoke_test_needs_notes(tmp_path):
+    run = make_run(tmp_path, [], ["a,b,pass,,"], extra_run={"smoke": {"passed": False}})
+    p = summarize(run)
+    assert p.returncode == 1
+    assert "has no 'notes'" in p.stdout
+
+
+def test_failed_smoke_test_blocks_the_run(tmp_path):
+    crash = finding(title="Login returns 500", severity="critical", kind="crash", verifiers=2, where="/login",
+                    oracle="Self-evident: a server error on the only way in")
+    run = make_run(tmp_path, [crash], ["Login,existing_user logs in,fail,QA-001,",
+                                       "Everything else,all planned checks,not_tested,,blocked: nobody can log in"],
+                   extra_run={"smoke": {"passed": False, "notes": "login returns HTTP 500 for every account"}}, risks=[])
+    p = summarize(run)
+    assert p.returncode == 0, p.stdout
+    summary = (run / "summary.md").read_text()
+    assert "Release recommendation: **BLOCKED**" in summary
+    assert "the smoke test failed: login returns HTTP 500 for every account" in summary
+    assert "Health score: n/a" in summary
+    assert "Score arithmetic" not in summary
+
+
+def test_risks_are_required_unless_blocked(tmp_path):
+    run = make_run(tmp_path, [], ["a,b,pass,,"])
+    (run / "risks.csv").unlink()
+    p = summarize(run)
+    assert p.returncode == 1
+    assert "risks.csv missing" in p.stdout
+    run2 = make_run(tmp_path / "x", [], ["a,b,pass,,"], risks=[])
+    p2 = summarize(run2)
+    assert p2.returncode == 1
+    assert "risks.csv has no rows" in p2.stdout
+
+
+def test_risks_are_validated_and_traced_to_checks(tmp_path):
+    run = make_run(tmp_path, [], ["a,b,pass,,,R1", "a,c,pass,,,R9"],
+                   risks=["R1,Tasks,loses data,2,3,", "R1,Tasks,duplicate,1,1,", "X2,Login,bad id,1,1,",
+                          "R3,Login,locked out,4,1,", "R4,Export,never linked to a check,1,2,", "R5,,no area,1,1,"])
+    p = summarize(run)
+    assert p.returncode == 1
+    for needle in ("R1 is used more than once", "id must look like R1", "likelihood must be 1, 2 or 3",
+                   "risk R9 is not in risks.csv", "R4 is not linked to any check", "'area' is empty"):
+        assert needle in p.stdout, needle
+
+
+def test_counted_high_finding_is_no_go(tmp_path):
+    run = make_run(tmp_path, [finding(severity="high", verifiers=2)], ["Dashboard,count,fail,QA-001,"])
+    p = summarize(run)
+    assert p.returncode == 0, p.stdout
+    summary = (run / "summary.md").read_text()
+    assert "Release recommendation: **NO-GO**" in summary
+    assert "1 counted high finding(s); the gate allows 0" in summary
+
+
+def test_intermittent_high_also_counts_against_the_gate(tmp_path):
+    run = make_run(tmp_path, [finding(severity="high", status="intermittent", repro="1/3")], ["Dashboard,count,fail,QA-001,"])
+    assert summarize(run).returncode == 0
+    assert "Release recommendation: **NO-GO**" in (run / "summary.md").read_text()
+
+
+def test_quality_gates_come_from_run_json(tmp_path):
+    run = make_run(tmp_path, [finding(severity="high", verifiers=2)], ["Dashboard,count,fail,QA-001,"],
+                   extra_run={"quality_gates": {"max_high": 1}})
+    assert summarize(run).returncode == 0
+    assert "Release recommendation: **GO**" in (run / "summary.md").read_text()
+    strict = make_run(tmp_path / "x", [finding()], ["Dashboard,count,fail,QA-001,"],
+                      extra_run={"quality_gates": {"max_medium": 0}})
+    assert summarize(strict).returncode == 0
+    assert "Release recommendation: **NO-GO**" in (strict / "summary.md").read_text()
+
+
+def test_low_coverage_is_inconclusive(tmp_path):
+    run = make_run(tmp_path, [], ["a,b,not_tested,,no time left", "a,c,not_tested,,no time left"])
+    assert summarize(run).returncode == 0
+    summary = (run / "summary.md").read_text()
+    assert "Release recommendation: **INCONCLUSIVE**" in summary
+    assert "coverage 33% is below the 70% gate" in summary
+
+
+def test_untested_high_risk_is_inconclusive_and_listed_as_residual(tmp_path):
+    rows = [f"Tasks,check {i},pass,,,R1" for i in range(8)] + [
+        "Export,formula cells,not_tested,,no time left,R2", "Export,encoding,pass,,,R2",
+        "Billing,refund twice,not_tested,,needs a payment sandbox,R3"]
+    run = make_run(tmp_path, [], rows, risks=["R1,Tasks,loses data,2,3,", "R2,Export,CSV injection,3,2,",
+                                              "R3,Billing,double refund,1,3,"])
+    p = summarize(run)
+    assert p.returncode == 0, p.stdout
+    summary = (run / "summary.md").read_text()
+    assert "Release recommendation: **INCONCLUSIVE**" in summary
+    assert "high risk(s) not fully tested: R2" in summary
+    assert "R2 [high, 3×2] Export: CSV injection. Partly tested: no time left" in summary
+    assert "R3 [medium, 1×3] Billing: double refund. Not tested: needs a payment sandbox" in summary
+    assert summary.index("- R2 [") < summary.index("- R3 [")
+    assert "**Risks fully tested:** high 1/2 · medium 0/1" in summary
+
+
+def test_confirmed_findings_need_an_oracle(tmp_path):
+    f = finding()
+    del f["oracle"]
+    run = make_run(tmp_path, [f, finding(id="QA-002", status="not_reproduced", oracle=None)], ["a,b,fail,QA-001,"])
+    p = summarize(run)
+    assert p.returncode == 1
+    assert "QA-001: confirmed/intermittent findings need an 'oracle'" in p.stdout
+    assert "QA-002" not in p.stdout
+
+
+def test_priority_is_validated_and_orders_fix_first(tmp_path):
+    bad = make_run(tmp_path / "bad", [finding(priority="urgent", preconditions="logged in")], ["a,b,fail,QA-001,"])
+    p = summarize(bad)
+    assert p.returncode == 1
+    assert "priority must be one of" in p.stdout
+    assert "preconditions must be a list" in p.stdout
+    findings = [finding(id="QA-001", fingerprint="1"),
+                finding(id="QA-002", severity="low", priority="P1", fingerprint="2", title="Checkout total label is wrong")]
+    unexplained = make_run(tmp_path / "why", findings, ["a,b,fail,QA-001 QA-002,"])
+    p = summarize(unexplained)
+    assert p.returncode == 1
+    assert "QA-002: priority P1 differs from the usual P4" in p.stdout
+    findings[1]["priority_reason"] = "Every customer sees it on the checkout page"
+    run = make_run(tmp_path / "ok", findings, ["a,b,fail,QA-001 QA-002,"])
+    assert summarize(run).returncode == 0, "valid priorities"
+    summary = (run / "summary.md").read_text()
+    first = summary[summary.index("### Fix first"):]
+    assert first.index("QA-002") < first.index("QA-001")
+    assert "[P1 · low]" in first and "[P3 · medium]" in first
+
+
+def test_broken_quality_gates_are_reported_not_crashing(tmp_path):
+    run = make_run(tmp_path, [], ["a,b,pass,,"], extra_run={"quality_gates": {"min_coverage": "high", "max_high": -1,
+                                                                             "max_blocker": 0}})
+    p = summarize(run)
+    assert p.returncode == 1
+    assert "Traceback" not in p.stdout + p.stderr
+    for needle in ("min_coverage must be between 0 and 1", "max_high must be a whole number", "max_blocker is not a known gate"):
+        assert needle in p.stdout, needle

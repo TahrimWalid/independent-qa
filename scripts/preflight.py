@@ -4,7 +4,9 @@
 Usage:
   preflight.py [--config .qa/config.yaml] [--root .]
 
-On success, prints a JSON summary including "run_dir" and exits 0.
+On success, prints a JSON summary including "run_dir" and exits 0. The run
+directory holds run.json, progress.md, the empty findings.jsonl, coverage.csv,
+persona_goals.csv and risks.csv, and a test-plan.md template to fill in.
 On any error, nothing is created; the errors say exactly what to fix, and it exits 1.
 Secret values are never printed: environment variables are only reported as set/missing.
 Requires PyYAML (pip install pyyaml).
@@ -16,6 +18,7 @@ import datetime as dt
 import hashlib
 import json
 import os
+import re
 import secrets
 import shlex
 import shutil
@@ -24,7 +27,7 @@ import sys
 from pathlib import Path
 from urllib.parse import urlparse
 
-TARGET_TYPES = {"web", "ios", "android", "tui", "cli"}
+TARGET_TYPES = {"web", "api", "ios", "android", "tui", "cli"}
 ENVIRONMENTS = {"local", "staging", "production"}
 DEPTHS = {"quick", "standard", "exhaustive"}
 
@@ -56,17 +59,26 @@ PRODUCTION_FORBIDDEN = {
     "admin_actions": False,
 }
 DEFAULT_LIMITS = {"max_hours": 8, "max_requests_per_second": 2, "parallel_agents": 3, "per_screen_minutes": 20}
-TOOLS = ["tmux", "node", "npx", "playwright", "agent-browser", "maestro", "adb", "xcrun", "git", "python3"]
+# Exit criteria for the release recommendation summarize.py computes (references/test-strategy.md §6).
+# max_*: counted findings allowed per severity (None = no limit).
+DEFAULT_GATES = {"max_critical": 0, "max_high": 0, "max_medium": None, "max_low": None,
+                 "min_coverage": 0.7, "high_risks_tested": True}
+BROWSERS = {"chromium", "firefox", "webkit"}
+SIZE_RE = re.compile(r"^\d+x\d+$")
+TOOLS = ["tmux", "node", "npx", "playwright", "agent-browser", "maestro", "adb", "xcrun", "git", "python3",
+         "curl", "lighthouse"]
 
-COVERAGE_HEADER = "area,check,result,finding_ids,note\n"
+COVERAGE_HEADER = "area,check,result,finding_ids,note,risk_ids\n"
+RISKS_HEADER = "id,area,risk,likelihood,impact,note\n"
 PERSONA_HEADER = "persona,goal,result,steps,dead_ends,backtracks,steps_to_first_value,notes\n"
 PROGRESS_TEMPLATE = """# Progress: {run_id}
 
 Tick each phase when it is finished. If the run stops, resume from the first unticked phase.
 
 - [x] 0. Preflight (preflight.py passed)
+- [ ] 0b. Smoke test + test strategy (smoke in run.json, risks.csv, test-plan.md)
 - [ ] 1. Cold-start persona pass (code-blind)
-- [ ] 2. Inventory + coverage pass
+- [ ] 2. Inventory + coverage pass (+ exploratory sessions on high risks)
 - [ ] 3. Edge cases + destructive block (throwaway accounts only, last)
 - [ ] 4. Code-level pass incl. security review (report-only)
 - [ ] 4b. Ship test (build, check, install, run the package)
@@ -77,6 +89,45 @@ Tick each phase when it is finished. If the run stops, resume from the first unt
 - [ ] 9. Cleanup (created data removed or listed)
 
 ## Notes / where I stopped
+"""
+TEST_PLAN_TEMPLATE = """# Test plan: {run_id}
+
+Target: {target} · Environment: {environment} · Depth: {depth} · Time budget: {max_hours} h
+
+Write this before testing starts (references/test-strategy.md §4), in proportion to the depth, and update it
+when the plan changes. A reviewer should be able to disagree with it in two minutes.
+
+## Scope
+- In scope:
+- Out of scope, and why:
+
+## Risks and approach
+The full list is in risks.csv. How each high risk will be tested:
+
+| Risk | Level | Technique or charter | Data and accounts |
+|---|---|---|---|
+
+## Environment matrix
+Browsers × viewports × roles × locales, devices or terminal sizes (scripts/pairwise.py when combinations multiply).
+
+## Exploratory charters
+- Explore <area> with <resources> to discover <information>
+
+## Test data
+- Accounts by role, records to create, boundary and realistic values
+
+## Entry criteria
+- Smoke test passed (run.json "smoke")
+
+## Exit criteria (quality gates, from run.json)
+{gates}
+
+## Time budget
+| Phase | Minutes |
+|---|---|
+
+## Assumptions and open questions
+-
 """
 
 
@@ -158,13 +209,20 @@ def main() -> int:
     domains = [str(d).lower() for d in as_list(in_scope.get("domains"), "in_scope.domains", errors)]
     hosts = [str(h).lower() for h in as_list(in_scope.get("hosts"), "in_scope.hosts", errors)]
 
-    if ttype == "web":
-        url = target.get("url")
+    if ttype in ("web", "api"):
+        key = "url" if ttype == "web" else "base_url"
+        url = target.get(key)
         host = urlparse(url).hostname if isinstance(url, str) else None
         if not url or not isinstance(url, str) or urlparse(url).scheme not in ("http", "https") or not host:
-            errors.append("target.url must be a full http(s) URL for a web target")
+            errors.append(f"target.{key} must be a full http(s) URL for a {ttype} target")
         elif host.lower() not in domains:
-            errors.append(f"target.url host '{host}' is not listed in in_scope.domains; add it (and any auth/API domains the login uses)")
+            errors.append(f"target.{key} host '{host}' is not listed in in_scope.domains; add it (and any auth/API domains the login uses)")
+    if ttype == "api":
+        spec = target.get("spec")
+        if spec is not None and not isinstance(spec, str):
+            errors.append("target.spec must be a path or URL to the OpenAPI / GraphQL schema")
+        elif isinstance(spec, str) and "://" not in spec and not (root / spec).exists():
+            errors.append(f"target.spec not found: {spec}")
     if ttype in ("ios", "android"):
         if not (target.get("app_build") or target.get("app_id")):
             errors.append("mobile targets need target.app_build (path to .app/.apk/.ipa) or target.app_id (installed bundle id / package)")
@@ -184,7 +242,7 @@ def main() -> int:
     # --- accounts and secrets ---------------------------------------------
     accounts = cfg.get("accounts")
     if accounts is None:
-        if ttype in ("web", "ios", "android"):
+        if ttype in ("web", "api", "ios", "android"):
             errors.append("accounts is missing; list QA accounts by role, or write `accounts: []` if the app has no login")
         accounts = []
     accounts = as_list(accounts, "accounts", errors)
@@ -206,7 +264,7 @@ def main() -> int:
                     continue
                 is_set = val in os.environ and os.environ[val] != ""
                 env_status[val] = "set" if is_set else "missing"
-                if not is_set and key in ("password_env", "email_env", "username_env"):
+                if not is_set:
                     errors.append(f"account '{role}': environment variable {val} ({key}) is not set")
                 if is_set and key not in ("email_env", "username_env"):
                     secret_values.append(os.environ[val])
@@ -335,6 +393,49 @@ def main() -> int:
         warnings.append("production: parallel_agents forced to 1")
         limits["parallel_agents"] = 1
 
+    # --- requirements, quality gates, observability, platforms -------------------
+    requirements = []
+    for r in as_list(cfg.get("requirements"), "requirements", errors):
+        if not isinstance(r, str) or not r.strip():
+            errors.append(f"requirements entries must be paths or URLs; got {r!r}")
+            continue
+        requirements.append(r)
+        if "://" not in r and not (root / r).exists():
+            warnings.append(f"requirements: {r} not found; it can't be used as a source of truth")
+
+    gates = dict(DEFAULT_GATES)
+    for k, v in as_dict(cfg.get("quality_gates"), "quality_gates", errors).items():
+        if k not in DEFAULT_GATES:
+            errors.append(f"quality_gates.{k} is not a known gate; known: {sorted(DEFAULT_GATES)}")
+        elif k.startswith("max_") and v is not None and (isinstance(v, bool) or not isinstance(v, int) or v < 0):
+            errors.append(f"quality_gates.{k} must be a whole number >= 0, or null for no limit; got {v!r}")
+        elif k == "min_coverage" and (isinstance(v, bool) or not isinstance(v, (int, float)) or not 0 <= v <= 1):
+            errors.append(f"quality_gates.min_coverage must be a share between 0 and 1 (e.g. 0.8); got {v!r}")
+        elif k == "high_risks_tested" and not isinstance(v, bool):
+            errors.append(f"quality_gates.high_risks_tested must be true or false; got {v!r}")
+        else:
+            gates[k] = v
+
+    observability = as_dict(cfg.get("observability"), "observability", errors)
+    for k, v in observability.items():
+        if k == "logs":
+            if not (isinstance(v, str) or (isinstance(v, list) and all(isinstance(x, str) for x in v))):
+                errors.append("observability.logs must be a read-only command, as a string or a list")
+        elif k == "error_tracker":
+            if not isinstance(v, str):
+                errors.append("observability.error_tracker must be a URL or a short description")
+        else:
+            errors.append(f"observability.{k} is not known; use logs (a read-only command) and/or error_tracker")
+
+    platforms = as_dict(cfg.get("platforms"), "platforms", errors)
+    for b in as_list(platforms.get("web_browsers"), "platforms.web_browsers", errors):
+        if b not in BROWSERS:
+            errors.append(f"platforms.web_browsers: '{b}' is not one of {sorted(BROWSERS)}")
+    for key in ("web_viewports", "tui_sizes"):
+        for size in as_list(platforms.get(key), f"platforms.{key}", errors):
+            if not SIZE_RE.match(str(size)):
+                errors.append(f"platforms.{key}: '{size}' must look like 1440x900")
+
     tools = {t: bool(shutil.which(t)) for t in TOOLS}
     if ttype in ("tui", "cli") and not tools["tmux"]:
         errors.append("tmux is required to drive TUI/CLI apps (apt install tmux / brew install tmux)")
@@ -347,13 +448,20 @@ def main() -> int:
     now = dt.datetime.now().astimezone()
     run_id = now.strftime("%Y%m%d-%H%M") + "-" + secrets.token_hex(2)
     run_dir = root / ".qa" / "runs" / run_id
-    for sub in ("evidence", "personas", "logs", "sandbox"):
+    for sub in ("evidence", "personas", "sessions", "logs", "sandbox"):
         (run_dir / sub).mkdir(parents=True, exist_ok=True)
     (run_dir / "findings.jsonl").touch()
     (run_dir / "logs" / "actions.jsonl").touch()  # every state-changing action, for audit and cleanup
     (run_dir / "coverage.csv").write_text(COVERAGE_HEADER)
     (run_dir / "persona_goals.csv").write_text(PERSONA_HEADER)
+    (run_dir / "risks.csv").write_text(RISKS_HEADER)
     (run_dir / "progress.md").write_text(PROGRESS_TEMPLATE.format(run_id=run_id))
+    target_desc = target.get("url") or target.get("base_url") or target.get("app_id") or target.get("app_build") or \
+        " ".join(map(str, target.get("command") or [])) or ttype
+    (run_dir / "test-plan.md").write_text(TEST_PLAN_TEMPLATE.format(
+        run_id=run_id, target=f"{ttype} {target_desc}", environment=env_name, depth=depth, max_hours=limits["max_hours"],
+        gates="\n".join(f"- {k}: {'no limit' if v is None else str(v).lower() if isinstance(v, bool) else v}"
+                       for k, v in gates.items())))
 
     version = None
     if target.get("version_command"):
@@ -397,13 +505,17 @@ def main() -> int:
         "lab": {"machines": sorted(machines), "never_touch": sorted(never),
                 "simulation_enabled": bool(sim.get("enabled"))},
         "independence": None,  # set during the run: "full" | "partial" | "none" (see SKILL.md)
+        "smoke": None,  # set in Phase 0b: {"passed": true|false, "notes": "..."} (references/test-strategy.md §1)
+        "quality_gates": gates,
+        "requirements": requirements,
+        "observability": observability or None,
     }
     (run_dir / "run.json").write_text(json.dumps(run_info, indent=2))
 
     print(json.dumps({"ok": True, "run_dir": str(run_dir), "run_id": run_id, "production_mode": prod,
                       "scope": scope.get("mode", "full"),
                       "changed_files": len(changed_files) if changed_files is not None else None,
-                      "allowed_actions": actions, "limits": limits, "env": env_status, "tools": tools,
+                      "allowed_actions": actions, "limits": limits, "quality_gates": gates, "env": env_status, "tools": tools,
                       "gitignore_updated": gitignore_updated, "warnings": warnings}, indent=2))
     return 0
 

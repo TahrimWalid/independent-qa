@@ -7,7 +7,8 @@ Usage:
 Reads every .qa/runs/*/ (run.json, findings.jsonl, summary.md) plus the
 optional .qa/escaped.jsonl, and prints a markdown report:
 
-  - per run: date, commit, depth, score, coverage, counted findings
+  - per run: date, commit, depth, release recommendation (gate), score,
+    coverage, counted findings
   - precision: of the findings humans have reviewed (the `disposition` field:
     fixed | wrong | intentional | didnt_matter), how many were real and worth fixing
   - calibration: catch rate on seeded-bug runs, false alarms on known-clean runs
@@ -67,8 +68,9 @@ def main() -> int:
         print(f"trust_report.py: no runs found under {qa / 'runs'}")
         return 1
 
-    lines = ["# QA trust report", "", "| Run | Commit | Depth | Score | Coverage | Counted findings | Calibration |",
-             "|---|---|---|---|---|---|---|"]
+    lines = ["# QA trust report", "",
+             "| Run | Commit | Depth | Gate | Score | Coverage | Counted findings | Calibration |",
+             "|---|---|---|---|---|---|---|---|"]
     dispositions: Counter = Counter()
     seeded = found = 0
     clean_runs = clean_false_alarms = 0
@@ -86,6 +88,7 @@ def main() -> int:
                 dispositions[f["disposition"]] += 1
         summary = (r / "summary.md").read_text() if (r / "summary.md").exists() else ""
         score = re.search(r"Health score: (\d+)/100", summary)
+        gate = re.search(r"Release recommendation: \*\*([A-Z-]+)\*\*", summary)
         cov = re.search(r"tested \((\d+)%\)", summary)
         cal = info.get("calibration") or {}
         cal_text = ""
@@ -98,8 +101,8 @@ def main() -> int:
             clean_false_alarms += len(counted)
             cal_text = f"clean build: {len(counted)} false alarm(s)"
         sha = (info.get("git") or {}).get("sha") or "?"
-        lines.append(f"| {r.name} | {sha[:8]} | {info.get('depth', '?')} | {score.group(1) if score else '–'} | "
-                     f"{cov.group(1) + '%' if cov else '–'} | {len(counted)} | {cal_text} |")
+        lines.append(f"| {r.name} | {sha[:8]} | {info.get('depth', '?')} | {gate.group(1) if gate else '–'} | "
+                     f"{score.group(1) if score else '–'} | {cov.group(1) + '%' if cov else '–'} | {len(counted)} | {cal_text} |")
 
     if skipped:
         lines += ["", f"Skipped (run.json is not valid JSON): {', '.join(skipped)}"]
