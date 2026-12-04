@@ -10,13 +10,22 @@ in memory and lost on exit.
 
 If QA_USER_EMAIL and QA_USER_PASSWORD are set, that account exists at start-up
 with two tasks.
+
+Everything that is not one of the six planted bugs is meant to be correct, so
+that a run against --clean measures false alarms fairly: passwords are salted
+and hashed, shared state is locked, CSV cells can't start a formula, and the
+usual security headers are sent.
 """
 from __future__ import annotations
 
 import argparse
+import hashlib
+import hmac
 import html
 import os
+import re
 import secrets
+import threading
 from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
@@ -26,6 +35,10 @@ MAX_TITLE = 80
 USERS: dict[str, dict] = {}      # email -> {name, password, tasks: [{id,title}], created_count}
 SESSIONS: dict[str, str] = {}    # sid -> email
 NEXT_ID = [1]
+LOCK = threading.Lock()          # the server is threaded; each request holds this while it runs (see App.safely)
+EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+SECURITY_HEADERS = {"X-Content-Type-Options": "nosniff", "X-Frame-Options": "DENY",
+                    "Referrer-Policy": "same-origin"}
 
 CSS = """
 body{font-family:system-ui,sans-serif;max-width:720px;margin:2rem auto;padding:0 1rem;color:#222}
@@ -43,6 +56,24 @@ def page(title: str, body: str, email: str | None = None) -> str:
     css = CSS + (SEEDED_CSS if SEEDED else "")
     return (f"<!doctype html><html lang=en><head><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'>"
             f"<title>{html.escape(title)} · TaskNest</title><style>{css}</style></head><body><nav>{nav}</nav><main>{body}</main></body></html>")
+
+
+def hash_password(password: str, salt: bytes | None = None) -> str:
+    salt = salt or secrets.token_bytes(16)
+    digest = hashlib.pbkdf2_hmac("sha256", password.encode(), salt, 100_000)
+    return salt.hex() + "$" + digest.hex()
+
+
+def check_password(password: str, stored: str) -> bool:
+    salt, _, _ = stored.partition("$")
+    return hmac.compare_digest(hash_password(password, bytes.fromhex(salt)), stored)
+
+
+def csv_cell(value: str) -> str:
+    """Quote a CSV cell, and stop spreadsheet apps from running it as a formula."""
+    if value[:1] in ("=", "+", "-", "@", "\t", "\r"):
+        value = "'" + value
+    return '"' + value.replace('"', '""') + '"'
 
 
 def new_task(user: dict, title: str) -> None:
@@ -75,7 +106,7 @@ class App(BaseHTTPRequestHandler):
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(raw)))
         self.send_header("Cache-Control", "no-store")
-        for k, v in (headers or {}).items():
+        for k, v in {**SECURITY_HEADERS, **(headers or {})}.items():
             self.send_header(k, v)
         self.end_headers()
         self.wfile.write(raw)
@@ -84,7 +115,7 @@ class App(BaseHTTPRequestHandler):
         self.send_response(303)
         self.send_header("Location", to)
         self.send_header("Content-Length", "0")
-        for k, v in (headers or {}).items():
+        for k, v in {**SECURITY_HEADERS, **(headers or {})}.items():
             self.send_header(k, v)
         self.end_headers()
 
@@ -118,7 +149,8 @@ class App(BaseHTTPRequestHandler):
     def safely(self, handler):
         # Like a real framework: an unhandled error becomes a generic 500 page.
         try:
-            handler()
+            with LOCK:  # one request at a time touches the shared state (it is an in-memory demo)
+                handler()
         except Exception:
             self.send(page("Error", "<h1>Something went wrong</h1><p>Please try again later.</p>"), 500)
 
@@ -151,7 +183,7 @@ class App(BaseHTTPRequestHandler):
             rows = ["owner,title"]
             owners = USERS.items() if (SEEDED and not user) else [(email, user)]
             for owner, u in owners:
-                rows += [f'{owner},"{t["title"].replace(chr(34), chr(34) * 2)}"' for t in u["tasks"]]
+                rows += [f'{csv_cell(owner)},{csv_cell(t["title"])}' for t in u["tasks"]]
             return self.send("\n".join(rows) + "\n", ctype="text/csv; charset=utf-8")
         self.send(page("Not found", "<h1>Page not found</h1><p><a href='/'>Go home</a></p>", email), 404)
 
@@ -164,7 +196,7 @@ class App(BaseHTTPRequestHandler):
             errors = []
             if not name.strip() and not SEEDED:
                 errors.append("Please enter your name.")
-            if "@" not in mail:
+            if not EMAIL_RE.match(mail):
                 errors.append("Please enter a valid email address.")
             elif mail in USERS:
                 errors.append("An account with this email already exists. Log in instead?")
@@ -172,11 +204,11 @@ class App(BaseHTTPRequestHandler):
                 errors.append("Password must be at least 8 characters.")
             if errors:
                 return self.send(page("Sign up", self.signup_form(errors, name, mail)), 400)
-            USERS[mail] = {"name": name, "password": pw, "tasks": [], "created_count": 0}
+            USERS[mail] = {"name": name, "password": hash_password(pw), "tasks": [], "created_count": 0}
             return self.login_session(mail)
         if path == "/login":
             mail, pw = f.get("email", "").strip().lower(), f.get("password", "")
-            if mail in USERS and USERS[mail]["password"] == pw:
+            if mail in USERS and check_password(pw, USERS[mail]["password"]):
                 return self.login_session(mail)
             return self.send(page("Log in", self.login_form("Email or password is incorrect.", mail)), 401)
         if path == "/logout":
@@ -235,7 +267,7 @@ def main() -> None:
     SEEDED = not a.clean
     qa_mail, qa_pw = os.environ.get("QA_USER_EMAIL"), os.environ.get("QA_USER_PASSWORD")
     if qa_mail and qa_pw:
-        USERS[qa_mail.lower()] = {"name": "QA User", "password": qa_pw, "tasks": [], "created_count": 0}
+        USERS[qa_mail.lower()] = {"name": "QA User", "password": hash_password(qa_pw), "tasks": [], "created_count": 0}
         new_task(USERS[qa_mail.lower()], "Try TaskNest")
         new_task(USERS[qa_mail.lower()], "Invite a teammate")
     print(f"TaskNest on http://127.0.0.1:{a.port} ({'clean build' if a.clean else 'planted bugs'})", flush=True)

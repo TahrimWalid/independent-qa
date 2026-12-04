@@ -35,6 +35,8 @@ Include at least one goal for each of these: first value (the core promise), acc
 
 Add more if `focus` calls for it, for example an accessibility persona who uses only the keyboard and zoom at 200%, or a returning user with an existing account and data.
 
+**For an API target**, the newcomers are developers. Give them only the public docs, the base URL and a token (or the documented way to get one), and goals such as "make my first successful call", "create and then find my first record", and "work out from the error alone why a request was rejected". A first-timer copies the quickstart exactly; a professional expects the conventions of well-known APIs (pagination, error format, status codes); a skeptic tries the edge of every documented parameter.
+
 ## Subagent brief (fill in and pass verbatim)
 
 ```

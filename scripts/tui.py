@@ -53,7 +53,7 @@ def tmux(name: str, *args: str, check: bool = True,
                           env={**os.environ, **env} if env else None)
     if check and proc.returncode != 0:
         msg = proc.stderr.strip() or proc.stdout.strip()
-        if "no server running" in msg or "can't find session" in msg:
+        if any(s in msg for s in ("no server running", "can't find session", "error connecting to")):
             sys.exit(f"tui.py: no session named '{name}'. Start one with: tui.py start --name {name} -- <command>")
         sys.exit(f"tui.py: tmux {' '.join(args[:2])} failed: {msg}")
     return proc
@@ -94,11 +94,14 @@ def cmd_start(a: argparse.Namespace) -> int:
             sys.exit(f"tui.py: --env expects NAME=VALUE, got '{item}'")
         k, v = item.split("=", 1)
         env[k] = v
+    passed: dict[str, str] = {}
     for k in a.pass_env or []:
-        # Pass a variable through by name, so secrets never appear on the command line.
+        # Pass a variable through by name. Its value reaches the app only through the
+        # environment of the private tmux server (started below with it), never through
+        # any command line, so it can't be read from the process list.
         if k not in os.environ:
             sys.exit(f"tui.py: --pass-env {k}: that variable is not set")
-        env[k] = os.environ[k]
+        passed[k] = os.environ[k]
 
     app = " ".join(shlex.quote(c) for c in a.command)
     # The wrapper records the exit code and terminal mode after the app exits,
@@ -114,7 +117,7 @@ def cmd_start(a: argparse.Namespace) -> int:
     # pane and ignores `-e PATH=...`, so the client calls below run with the
     # app's environment as well as passing `-e`.
     tmux(a.name, "new-session", "-d", "-s", a.name, "-x", str(a.cols), "-y", str(a.rows),
-         "sleep 2147483647", env={**env, "TERM": a.term})
+         "sleep 2147483647", env={**env, **passed, "TERM": a.term})
     tmux(a.name, "set-option", "-t", a.name, "default-terminal", a.term)
     tmux(a.name, "set-option", "-t", a.name, "history-limit", "50000")
     tmux(a.name, "set-option", "-t", a.name, "window-size", "manual")
@@ -129,11 +132,11 @@ def cmd_start(a: argparse.Namespace) -> int:
         env["COLORTERM"] = a.colorterm
         respawn += ["-e", f"COLORTERM={a.colorterm}"]
     respawn.append(wrapper)
-    tmux(a.name, *respawn, env={**env, "TERM": a.term})
+    tmux(a.name, *respawn, env={**env, **passed, "TERM": a.term})
     # Only names are printed; values (which may be secrets) never are.
     print(json.dumps({"session": a.name, "size": f"{a.cols}x{a.rows}", "term": a.term,
                       "sandbox": str(sandbox) if sandbox else None,
-                      "env_set": sorted(env.keys()) + ["TERM"]}))
+                      "env_set": sorted(set(env) | set(passed) | {"TERM"})}))
     return 0
 
 
@@ -219,7 +222,8 @@ def cmd_status(a: argparse.Namespace) -> int:
     stty = None
     for line in screen.splitlines():
         if line.startswith(EXIT_MARK):
-            exit_code = int(line[len(EXIT_MARK):].strip() or -1)
+            value = line[len(EXIT_MARK):].strip()
+            exit_code = int(value) if value.lstrip("-").isdigit() else -1
         elif line.startswith(STTY_MARK):
             stty = line[len(STTY_MARK):].split()
     info = {

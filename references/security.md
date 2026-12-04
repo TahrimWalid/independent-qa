@@ -57,6 +57,8 @@ These use only the app's normal UI and your own QA accounts. Add them to `covera
 - **Terminal apps:**
   - secrets aren't echoed or written to plain-text history, logs or crash dumps in the sandbox
   - config and key files the app creates aren't world-readable (`ls -l` in the sandbox)
+- **APIs:** for an API target, or the API behind a web or mobile app, follow `api.md` §4: object-, property- and function-level authorization from the OWASP API Security Top 10. Mass assignment (setting `role`, `owner_id` or `price` through an update) is checked by reading the code and the schema, never by sending those fields.
+- **Plan it as a matrix:** write the expected access for each role and action first (`test-design.md` §5), then check every cell, so a forgotten combination doesn't become a forgotten hole.
 
 ## 4. Confidence and noise filtering
 

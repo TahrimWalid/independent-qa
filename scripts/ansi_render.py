@@ -313,6 +313,8 @@ def main() -> int:
                 if cur:
                     runs.append(cur)
                 cur = {"row": y + 1, "col": x + 1, "text": ch, "fg": bad[0], "bg": bad[1], "ratio": round(bad[2], 2)}
+            elif ch == "" and cur:
+                pass  # second cell of a wide character (CJK, emoji): part of the run already open
             elif ch == " " and cur:
                 cur["text"] += ch  # keep words in one run across spaces
             else:

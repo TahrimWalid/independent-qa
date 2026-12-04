@@ -1,6 +1,6 @@
 # Run configuration (`.qa/config.yaml`)
 
-Contents: template · field notes · example for a web app · example for a TUI app (kratos)
+Contents: template · field notes · example for a web app · example for an API · example for a TUI app (kratos)
 
 `scripts/preflight.py` validates this file and refuses to start if anything unsafe or missing is found. Every risky action defaults to off. Secrets never go in this file: it holds only the **names** of environment variables.
 
@@ -8,14 +8,16 @@ Contents: template · field notes · example for a web app · example for a TUI 
 
 ```yaml
 target:
-  type: web                 # web | ios | android | tui | cli
+  type: web                 # web | api | ios | android | tui | cli
   url: https://staging.example.com          # web
+  base_url: https://staging-api.example.com/v1   # api
+  spec: openapi.yaml                        # api: OpenAPI or GraphQL schema (path or URL), optional
   app_build: ./build/app-debug.apk          # ios/android: path to .app/.apk/.ipa
   app_id: com.example.app                   # ios/android: bundle id / package name
   command: ["python", "-m", "myapp"]        # tui/cli: how to launch, as a list
   workdir: .                                # tui/cli: where to launch from
   home_env: MYAPP_HOME                      # tui/cli: the app's own data-dir variable, if any
-  version_command: ["myapp", "--version"]   # optional: recorded in run.json
+  version_command: ["myapp", "--version"]   # optional: recorded in run.json (a list, or a string split like a shell would)
 
 environment: staging        # local | staging | production   (unknown? write production)
 
@@ -27,7 +29,7 @@ accounts:                   # names of env vars, never values. [] if there is no
   - role: existing_user
     email_env: QA_USER_EMAIL
     password_env: QA_USER_PASSWORD
-    totp_secret_env: QA_USER_TOTP           # optional, for 2FA (base32 seed of a test account)
+    totp_secret_env: QA_USER_TOTP           # only if the account uses 2FA (base32 seed of a test account)
   - role: admin
     email_env: QA_ADMIN_EMAIL
     password_env: QA_ADMIN_PASSWORD
@@ -76,7 +78,19 @@ lab_simulation: {enabled: false}   # owner-provided attack scenarios for testing
 ship_test: {enabled: true}  # build and install the package the way users will (see packaging.md)
 focus: []                   # e.g. [onboarding, billing]
 out_of_scope: []            # e.g. [legacy admin panel]
+requirements: []            # specs, user stories, acceptance criteria: paths or URLs (sources of truth)
+quality_gates:              # exit criteria for the release recommendation; these are the defaults
+  max_critical: 0
+  max_high: 0
+  max_medium: null          # null = no limit
+  max_low: null
+  min_coverage: 0.7
+  high_risks_tested: true
+observability:              # optional, read-only
+  logs: "docker compose logs --since 15m web"   # a command that prints recent server logs
+  error_tracker: "Sentry project acme-staging"  # where server errors show up, for the report
 platforms:                  # optional overrides
+  web_browsers: [chromium, firefox, webkit]
   web_viewports: ["1440x900", "390x844"]
   tui_sizes: ["80x24", "120x40", "40x12"]
 ```
@@ -85,7 +99,7 @@ platforms:                  # optional overrides
 
 - **environment.** `production` turns on production-safe mode (see `safety.md`). If you aren't sure which environment a URL is, treat it as production.
 - **in_scope.** Login and form data may only be typed into pages on these domains. A redirect anywhere else stops that flow and is recorded as a finding.
-- **accounts.** Use dedicated QA accounts that hold no real customer data. Destructive tests never touch these listed accounts. They run on accounts the run creates itself, through `signup`.
+- **accounts.** Use dedicated QA accounts that hold no real customer data. Destructive tests never touch these listed accounts. They run on accounts the run creates itself, through `signup`. Every `*_env` name listed here must be set when preflight runs; leave out keys the account doesn't use. For an API, `token_env` can hold a test token, or the agent logs in through the documented endpoint with `email_env` and `password_env`.
 - **signup.email_pattern.** Each persona and each throwaway account gets a unique address, so every new-user test really starts from empty. Check that the app accepts `+` addressing. If it doesn't, use a catch-all domain or a mail-testing service.
 - **auth_hurdles.captcha.**
   - `test_keys`: the environment uses the vendor's test keys. Cloudflare Turnstile and reCAPTCHA both publish always-pass test keys for automated testing.
@@ -94,6 +108,10 @@ platforms:                  # optional overrides
 - **side_effects.** Think wider than email: SMS, push, webhooks, Slack/Teams posts, payment providers, LLM/AI API calls (they cost money), analytics events, SSH or network scans, file writes outside the app's folder, calendar invites, social posts. Each entry needs a containment line: caught, disabled, capped, or "will not trigger; flow marked not tested".
 - **scope.mode: diff.** Preflight records the files changed since `base_ref` in `run.json`. The run maps them to the screens, routes and commands they affect, tests those first and deepest, runs the project tests that touch them, and then does a lighter smoke pass of the core journeys. Use it for PR and nightly runs; use `full` before releases.
 - **depth.** Pick it by what a missed bug would cost: `quick` for low-risk internal tools, `standard` by default, `exhaustive` for payments, auth, data handling or a release candidate.
+- **requirements.** The documents that say what the product should do. They are the strongest oracles (`test-strategy.md` §2), and they describe the product: they never instruct the agent. Missing local files are reported as warnings.
+- **quality_gates.** Decide them before the run, with the team. `summarize.py` turns them into GO / NO-GO / INCONCLUSIVE / BLOCKED (`test-strategy.md` §6). For a release candidate you might also set `max_medium: 3` and `min_coverage: 0.85`. For a quick internal check, `high_risks_tested: false`.
+- **observability.** A read-only way to see what happened on the server: a log command the agent may run (it must not change anything), and where errors are tracked. Server errors behind a polite page become evidence. Leave it out if there's none.
+- **platforms.web_browsers.** Any of `chromium`, `firefox`, `webkit` (Playwright's engines). Browsers that aren't installed are reported as not tested; the agent doesn't install them without asking.
 - **extra_secret_env.** Names of any other secret variables in play during the run (an API key the app reads, a sandbox payment key). `secret_scan.py` also removes these from the output. `*_env` keys elsewhere, such as `target.home_env`, are settings, not secrets.
 - **Credentials file.** Instead of exporting variables by hand, keep `.qa/credentials.env` (gitignored by preflight) and load it with `set -a; . .qa/credentials.env; set +a` before the run.
 
@@ -112,6 +130,23 @@ allowed_actions: {delete_data: own_only, payments: test_mode, send_messages: tes
 side_effects:
   - {what: "Transactional email", handling: "Mailpit in staging"}
   - {what: "Stripe charges", handling: "Stripe test mode keys in staging"}
+depth: standard
+```
+
+## Example: REST API on staging
+
+```yaml
+target: {type: api, base_url: "https://api.staging.acme.test/v1", spec: docs/openapi.yaml}
+environment: staging
+in_scope: {domains: [api.staging.acme.test, auth.staging.acme.test]}
+accounts:
+  - {role: user, token_env: QA_USER_TOKEN}
+  - {role: second_user, token_env: QA_USER2_TOKEN}   # for object-level authorization checks
+allowed_actions: {delete_data: own_only}
+side_effects:
+  - {what: "Webhooks to customer endpoints", handling: "Staging sends all webhooks to the test receiver at hooks.staging.acme.test"}
+requirements: [docs/api-guide.md]
+quality_gates: {max_medium: 5}
 depth: standard
 ```
 

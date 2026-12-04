@@ -54,7 +54,9 @@ GENERIC_PATTERNS = {
     "github_token": r"\bgh[pousr]_[A-Za-z0-9]{30,}\b",
     "slack_token": r"\bxox[abposr]-[A-Za-z0-9-]{10,}\b",
     "sk_key": r"\bsk-[A-Za-z0-9_-]{20,}\b",
-    "credential_param": r"(?i)\b(?:password|passwd|pwd|secret|token|api[_-]?key|access[_-]?key)\s*[=:]\s*[\"']?(?!\[REDACTED\])[^\s&\"'<>]{6,}",
+    # password=..., token: ..., and JSON/YAML style "password": "..." (group 1 is kept, group 2 is the value)
+    "credential_param": r"(?i)(\b(?:password|passwd|pwd|secret|token|api[_-]?key|access[_-]?key)[\"']?\s*[=:]\s*[\"']?)"
+                        r"(?!\[REDACTED\])([^\s&\"'<>,;]{6,})",
 }
 
 
@@ -124,8 +126,8 @@ def scan_text(text: str, secret_patterns: list[tuple[str, re.Pattern]]) -> list[
 def redact_text(text: str, secret_patterns: list[tuple[str, re.Pattern]]) -> str:
     for label, pat in secret_patterns:
         if label == "generic:credential_param":
-            # keep the parameter name, drop only the value
-            text = pat.sub(lambda m: re.split(r"[=:]", m.group(0), maxsplit=1)[0] + "=" + REDACTION, text)
+            # keep the parameter name, separator and quoting (so JSON stays valid), drop only the value
+            text = pat.sub(lambda m: m.group(1) + REDACTION, text)
         else:
             text = pat.sub(REDACTION, text)
     return text
@@ -173,6 +175,7 @@ def main() -> int:
 
     results, remaining, fixed, deleted, scanned = [], 0, 0, [], 0
     files: list[Path] = []
+    missing_paths: list[str] = []
     for d in a.dirs:
         p = Path(d)
         if p.is_file():
@@ -181,6 +184,7 @@ def main() -> int:
             files += [f for f in p.rglob("*") if f.is_file() and not f.is_symlink()]
         else:
             warnings.append(f"not found: {d}")
+            missing_paths.append(d)
 
     for f in sorted(files):
         scanned += 1
@@ -237,10 +241,15 @@ def main() -> int:
         "findings": results,
         "note": "Text drawn inside images is not detectable; mask fields before screenshots.",
     }
-    incomplete = bool(missing and not a.allow_missing) or any(w.startswith("not found:") for w in warnings)
+    incomplete = bool(missing and not a.allow_missing) or bool(missing_paths)
     if incomplete:
-        summary["error"] = ("scan incomplete: unset secret variables " + ", ".join(missing) if missing else
-                            "scan incomplete: a path to scan does not exist")
+        problems = []
+        if missing and not a.allow_missing:
+            problems.append("unset secret variables " + ", ".join(missing) + " (load them and re-run)")
+        if missing_paths:
+            problems.append("paths that do not exist: " + ", ".join(missing_paths)
+                            + " (leave out a folder the run never created, such as .qa/regression)")
+        summary["error"] = "scan incomplete: " + "; ".join(problems)
     print(json.dumps(summary, indent=2))
     if remaining:
         return 1

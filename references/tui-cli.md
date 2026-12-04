@@ -36,7 +36,7 @@ python3 $T stop --name p1
 ```
 
 - **Always `wait` or `wait-stable` after an action before you snap.** Apps render asynchronously.
-- **`--pass-env NAME`** passes a variable by name, for secrets the app reads from its environment.
+- **`--pass-env NAME`** passes a variable by name, for secrets the app reads from its environment. The value travels only through the private tmux server's environment, never on a command line, so it can't be read from the process list. Use `--env` only for values that aren't secret.
 - **After the app exits**, the session stays open, so `status` can report the exit code and whether echo/canonical mode were restored.
 - **Colour mode.** `start` sets `COLORTERM=truecolor` by default, as most modern terminals do. Run the theme checks a second time with `--colorterm ''` to see what users of 256-colour terminals get; frameworks pick different colours in that mode.
 
@@ -54,6 +54,7 @@ Add rows to `coverage.csv` with area = screen or flow.
 - Every screen at each size. Content is either fully visible or visibly scrollable (scrollbar or "more" hint). Key hints and the focused input stay reachable.
 - Resize while on each screen, including shrinking below the minimum. Expect no crash, no garbled layout after growing back, and a clear "terminal too small" message if the app has a minimum size.
 - Long values (names, paths, error messages) are wrapped or truncated with an ellipsis, not cut off mid-border.
+- When sizes × `TERM` × `NO_COLOR` × locale multiply, build the matrix with `scripts/pairwise.py` (`test-design.md` §4), for example `--factor size=80x24,120x40,40x12 --factor TERM=xterm-256color,screen,dumb --factor NO_COLOR=unset,1`.
 
 **Keyboard and navigation**
 - Every keybinding shown in the footer, help screen or docs does what it says. Keys that aren't documented do nothing harmful.
