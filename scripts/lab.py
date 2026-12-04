@@ -110,7 +110,11 @@ def cmd_snapshot(a, cfg: dict, run: Path) -> int:
     if not snap.get("create") or not snap.get("restore"):
         print("lab.py: lab.snapshot.create and lab.snapshot.restore templates are required")
         return 2
-    name = str(snap.get("name", "pre-qa-{run}")).format(run=run.name)
+    try:
+        name = str(snap.get("name", "pre-qa-{run}")).format(run=run.name, host=a.machine)
+    except (KeyError, IndexError, ValueError) as e:
+        print(f"lab.py: lab.snapshot.name may only use {{run}} and {{host}}: {e}")
+        return 2
     if any(h.get("event") == "snapshot" and h.get("machine") == a.machine and h.get("ok") for h in history(run)):
         print(json.dumps({"machine": a.machine, "snapshot": name, "status": "already taken in this run"}))
         return 0
@@ -122,6 +126,11 @@ def cmd_snapshot(a, cfg: dict, run: Path) -> int:
 
 def cmd_restore_all(a, cfg: dict, run: Path) -> int:
     snap = (cfg.get("lab") or {}).get("snapshot") or {}
+    if not snap.get("restore"):
+        print("lab.py: lab.snapshot.restore is missing from the config, so nothing can be restored; "
+              "restore these machines by hand and say so in the report")
+        cmd_status(a, cfg, run)
+        return 1
     done = {h["machine"] for h in history(run) if h.get("event") == "restore" and h.get("ok")}
     taken = [h for h in history(run) if h.get("event") == "snapshot" and h.get("ok") and h["machine"] not in done]
     failures = 0
@@ -152,7 +161,7 @@ def cmd_simulate(a, cfg: dict, run: Path) -> int:
         return 2
     machines = [scen.get("run_on")] + list(scen.get("targets") or [])
     for m in machines:
-        err = check_machine(cfg, m)
+        err = check_machine(cfg, str(m))
         if err:
             print(f"lab.py: refused: {err}")
             return 1
@@ -161,7 +170,11 @@ def cmd_simulate(a, cfg: dict, run: Path) -> int:
     if missing:
         print(f"lab.py: refused: snapshot these target machines first: {', '.join(missing)} (lab.py snapshot --machine ...)")
         return 1
-    minutes = float(scen.get("max_minutes", 5))
+    try:
+        minutes = float(scen.get("max_minutes", 5))
+    except (TypeError, ValueError):
+        print(f"lab.py: scenario '{a.scenario}': max_minutes must be a number")
+        return 2
     out = run / "logs" / f"sim-{a.scenario}.log"
     log(run, {"event": "simulate-start", "scenario": a.scenario, "machine": scen.get("run_on"), "targets": scen.get("targets")})
     code, msg = run_cmd(scen["command"], minutes * 60, out=out, run=run.name)

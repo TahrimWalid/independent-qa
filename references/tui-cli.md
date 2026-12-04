@@ -36,7 +36,7 @@ python3 $T stop --name p1
 ```
 
 - **Always `wait` or `wait-stable` after an action before you snap.** Apps render asynchronously.
-- **`--pass-env NAME`** passes a variable by name, for secrets the app reads from its environment.
+- **`--pass-env NAME`** passes a variable by name, for secrets the app reads from its environment. The value travels only through the private tmux server's environment, never on a command line, so it can't be read from the process list. Use `--env` only for values that aren't secret.
 - **After the app exits**, the session stays open, so `status` can report the exit code and whether echo/canonical mode were restored.
 - **Colour mode.** `start` sets `COLORTERM=truecolor` by default, as most modern terminals do. Run the theme checks a second time with `--colorterm ''` to see what users of 256-colour terminals get; frameworks pick different colours in that mode.
 

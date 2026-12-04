@@ -15,7 +15,7 @@ target:
   command: ["python", "-m", "myapp"]        # tui/cli: how to launch, as a list
   workdir: .                                # tui/cli: where to launch from
   home_env: MYAPP_HOME                      # tui/cli: the app's own data-dir variable, if any
-  version_command: ["myapp", "--version"]   # optional: recorded in run.json
+  version_command: ["myapp", "--version"]   # optional: recorded in run.json (a list, or a string split like a shell would)
 
 environment: staging        # local | staging | production   (unknown? write production)
 

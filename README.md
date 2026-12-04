@@ -40,7 +40,7 @@ You built it, so you know where everything is. Your users don't. **independent-q
 **1. Install**
 
 ```bash
-git clone https://github.com/TahrimWalid/independant-qa ~/.claude/skills/independent-qa
+git clone https://github.com/TahrimWalid/independent-qa ~/.claude/skills/independent-qa
 pip install pyyaml          # the scripts' only dependency; tmux too for terminal apps
 ```
 
@@ -164,6 +164,15 @@ No. Its security pass is defensive and lightweight. For real security reviews, s
 ## 🤝 Contributing
 
 Issues and pull requests are welcome. `main` is protected: changes land through pull requests.
+
+Every script has tests in `tests/` (about 60, a few seconds to run; the terminal tests need tmux and are skipped without it). CI runs them on Python 3.10–3.13 for every pull request. Run them before you push:
+
+```bash
+pip install pyyaml pytest
+python3 -m pytest tests
+```
+
+The tests also check that the demo app keeps exactly its six planted bugs (and `--clean` has none), that every file the docs point to exists, and that every eval case is complete. Changes to how the skill *behaves* are measured by the evals instead.
 
 ## 📄 License
 

@@ -3,3 +3,5 @@ __pycache__/
 .qa/runs/
 .qa/*.env
 .qa/credentials*
+.pytest_cache/
+.ruff_cache/

@@ -54,11 +54,24 @@ def main() -> int:
     ap.add_argument("--top", type=int, default=10, help="how many findings to list under 'Fix first' (default 10)")
     a = ap.parse_args()
     run = Path(a.run_dir)
+    if not run.is_dir():
+        print(f"summarize.py: {run} is not a directory")
+        return 1
+    if a.previous and not (Path(a.previous) / "findings.jsonl").exists():
+        print(f"summarize.py: --previous {a.previous} has no findings.jsonl")
+        return 1
     errors: list[str] = []
+    run_root = run.resolve()
 
     run_info = {}
     if (run / "run.json").exists():
-        run_info = json.loads((run / "run.json").read_text())
+        try:
+            run_info = json.loads((run / "run.json").read_text())
+        except json.JSONDecodeError as e:
+            errors.append(f"run.json is not valid JSON ({e})")
+        if not isinstance(run_info, dict):
+            errors.append("run.json must contain a JSON object")
+            run_info = {}
     else:
         errors.append("run.json missing: was preflight.py run for this directory?")
 
@@ -75,6 +88,9 @@ def main() -> int:
                 f = json.loads(line)
             except json.JSONDecodeError as e:
                 errors.append(f"findings.jsonl line {n}: not valid JSON ({e})")
+                continue
+            if not isinstance(f, dict):
+                errors.append(f"findings.jsonl line {n}: each line must be a JSON object")
                 continue
             fid = f.get("id", f"line {n}")
             if not ID_RE.match(str(f.get("id", ""))):
@@ -94,22 +110,37 @@ def main() -> int:
                 errors.append(f"{fid}: still 'unverified'. Run the verification pass and set confirmed / intermittent / not_reproduced")
             if f.get("status") in ("confirmed", "intermittent"):
                 steps = f.get("steps") or []
-                if not isinstance(steps, list) or not steps:
-                    errors.append(f"{fid}: confirmed/intermittent findings need a non-empty 'steps' list")
+                if not isinstance(steps, list) or not steps or not all(isinstance(x, str) and x.strip() for x in steps):
+                    errors.append(f"{fid}: confirmed/intermittent findings need a non-empty 'steps' list of strings")
                 ev = f.get("evidence") or []
-                if not ev:
+                if isinstance(ev, str):
+                    ev = [ev]
+                if not isinstance(ev, list) or not ev:
                     errors.append(f"{fid}: confirmed/intermittent findings need at least one evidence file")
+                    ev = []
                 for e in ev:
-                    if not (run / e).exists():
+                    path = (run / str(e)).resolve()
+                    if path != run_root and run_root not in path.parents:
+                        errors.append(f"{fid}: evidence must be inside the run directory (got {e}); copy it into evidence/")
+                    elif not path.is_file():
                         errors.append(f"{fid}: evidence file not found: {e} (paths are relative to the run directory)")
-                if not re.match(r"^\d+/\d+$", str(f.get("repro", ""))):
+                m = re.match(r"^(\d+)/(\d+)$", str(f.get("repro", "")))
+                if not m:
                     errors.append(f"{fid}: 'repro' must record attempts like '2/2' or '1/3'")
+                elif not 0 < int(m.group(1)) <= int(m.group(2)):
+                    errors.append(f"{fid}: 'repro' {f.get('repro')} must have between 1 and all attempts reproducing it")
+                verifiers = f.get("verifiers", 0) or 0
+                if isinstance(verifiers, bool) or not isinstance(verifiers, int) or verifiers < 0:
+                    errors.append(f"{fid}: 'verifiers' must be a whole number")
+                    verifiers = 0
                 if f.get("status") == "confirmed" and f.get("severity") in ("critical", "high"):
-                    if int(f.get("verifiers", 0) or 0) < MIN_VERIFIERS_SERIOUS:
+                    if verifiers < MIN_VERIFIERS_SERIOUS:
                         errors.append(f"{fid}: {f.get('severity')} findings need 'verifiers' >= {MIN_VERIFIERS_SERIOUS} "
                                       "(two independent verifiers reproduced it); otherwise lower to intermittent or re-verify")
             if f.get("kind") == "security":
                 try:
+                    if isinstance(f.get("confidence"), bool):
+                        raise TypeError
                     conf = float(f.get("confidence"))
                     if not 0 <= conf <= 1:
                         raise ValueError
@@ -124,6 +155,7 @@ def main() -> int:
         for dup in [i for i, c in Counter(ids).items() if c > 1]:
             errors.append(f"{dup}: id used more than once")
     known_ids = {f.get("id") for f in findings}
+    status_of = {f.get("id"): f.get("status") for f in findings}
 
     # --- coverage -------------------------------------------------------------
     coverage = []
@@ -143,6 +175,9 @@ def main() -> int:
                 for i in ids:
                     if i not in known_ids:
                         errors.append(f"coverage.csv line {n}: finding {i} is not in findings.jsonl")
+                if res == "fail" and ids and all(status_of.get(i) == "not_reproduced" for i in ids):
+                    errors.append(f"coverage.csv line {n}: 'fail' rests only on not_reproduced findings; "
+                                  "re-check it and record pass, or not_tested with the reason")
                 if res == "not_tested" and not (row.get("note") or "").strip():
                     errors.append(f"coverage.csv line {n}: 'not_tested' needs a reason in note")
                 coverage.append(row)
@@ -245,7 +280,7 @@ def main() -> int:
     for f in sorted(docs, key=lambda f: (sev_rank[f["severity"]], f["id"])):
         docs_lines += [f"## {f['id']}: {f['title']}", f"- Where: {f['where']}", f"- Severity: {f['severity']}",
                        f"- The docs say / expected: {f['expected']}", f"- What happened: {f['actual']}",
-                       "- Steps: " + "; ".join(f.get("steps") or []), ""]
+                       "- Steps: " + "; ".join(str(x) for x in f.get("steps") or []), ""]
     (run / "docs-issues.md").write_text("\n".join(docs_lines) + "\n")
     intro = Counter(f.get("introduced", "unknown") for f in counted)
     if intro.get("pre_existing"):
@@ -260,13 +295,18 @@ def main() -> int:
         out += [f"- {c}: {', '.join(ids)}" for c, ids in sorted(classes.items())]
     if a.previous:
         prev_path = Path(a.previous) / "findings.jsonl"
-        if not prev_path.exists():
-            print(f"summarize.py: --previous {a.previous} has no findings.jsonl", file=sys.stderr)
-            return 1
+
         def key(f: dict) -> str:
             return str(f.get("fingerprint") or f.get("title", "")).strip().lower()
-        prev = [json.loads(l) for l in prev_path.read_text().splitlines() if l.strip()]
-        prev = {key(f): f for f in prev if f.get("status") in ("confirmed", "intermittent")}
+        prev_rows = []
+        for line in prev_path.read_text().splitlines():
+            try:
+                row = json.loads(line) if line.strip() else None
+            except json.JSONDecodeError:
+                row = None
+            if isinstance(row, dict):
+                prev_rows.append(row)
+        prev = {key(f): f for f in prev_rows if f.get("status") in ("confirmed", "intermittent")}
         now = {key(f): f for f in counted}
         new = [now[k]["id"] for k in now if k not in prev]
         same = [f"{now[k]['id']} (was {prev[k].get('id')})" for k in now if k in prev]

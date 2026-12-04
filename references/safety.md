@@ -100,13 +100,10 @@ If a QA account can see data that clearly belongs to real users or other tenants
 - **Looping:** if you've done the same action 3 times without new information, stop and move on.
 
 ## 10. Cleanup
-11. Running the QA agent itself safely
-12. Processes, packages and host data
 
 At the end, delete what the run created, where `allowed_actions` permits: test records, uploaded files, throwaway accounts. Also remove sandboxes and tmux sessions (`tui.py stop`). Then list in the report anything you couldn't remove, so a human can.
 
 ## 11. Running the QA agent itself safely
-12. Processes, packages and host data
 
 An unattended agent holding test credentials should be secured like any other automated actor. These practices follow Anthropic's write-up on securing its AI-native development lifecycle:
 

@@ -146,7 +146,7 @@ python3 <skill_dir>/scripts/secret_scan.py <run_dir> .qa/regression --config .qa
 
 It must exit 0:
 - **Exit 1:** secrets remain. Re-run with `--fix` and check again.
-- **Exit 2:** a secret variable is unset, so the scan was incomplete. Load the variables and re-run.
+- **Exit 2:** the scan was incomplete: a secret variable is unset (load the variables and re-run), or a path doesn't exist (leave out `.qa/regression` if this run wrote no tests).
 
 Record the result in the report appendix. Images can't be scanned for drawn text, so masking before screenshots is still required.
 
