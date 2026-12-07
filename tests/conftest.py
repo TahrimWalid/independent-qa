@@ -54,7 +54,8 @@ def make_run(tmp_path: Path, findings: list[dict], coverage: list[str], independ
         risks = [DEFAULT_RISK]
         coverage = [*coverage, "Tasks,create edit delete a task end to end,pass,,,R1"]
     (run / "risks.csv").write_text("id,area,risk,likelihood,impact,note\n" + "".join(r + "\n" for r in risks))
-    (run / "coverage.csv").write_text("area,check,result,finding_ids,note,risk_ids\n" + "".join(r + "\n" for r in coverage))
+    (run / "coverage.csv").write_text("area,check,result,finding_ids,note,risk_ids,case_ids\n"
+                                      + "".join(r + "\n" for r in coverage))
     (run / "persona_goals.csv").write_text("persona,goal,result,steps,dead_ends,backtracks,steps_to_first_value,notes\n")
     (run / "logs" / "actions.jsonl").write_text("")
     return run

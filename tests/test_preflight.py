@@ -26,7 +26,7 @@ def test_valid_web_config_creates_run(tmp_project):
     for name in ("run.json", "findings.jsonl", "coverage.csv", "persona_goals.csv", "progress.md", "logs/actions.jsonl",
                  "risks.csv", "test-plan.md", "sessions"):
         assert (run / name).exists(), name
-    assert (run / "coverage.csv").read_text().strip().endswith(",risk_ids")
+    assert (run / "coverage.csv").read_text().strip().endswith(",risk_ids,case_ids")
     info = json.loads((run / "run.json").read_text())
     assert info["allowed_actions"]["delete_data"] == "none"  # safe default
     assert info["smoke"] is None  # filled in during Phase 0b
@@ -171,7 +171,7 @@ def test_quality_gates_are_validated_and_recorded(tmp_project):
     code, out = preflight(tmp_project, WEB + "quality_gates: {max_high: 2, max_medium: 5, min_coverage: 0.9}\n", CREDS)
     assert code == 0, out
     assert out["quality_gates"] == {"max_critical": 0, "max_high": 2, "max_medium": 5, "max_low": None,
-                                    "min_coverage": 0.9, "high_risks_tested": True}
+                                    "min_coverage": 0.9, "high_risks_tested": True, "must_tests_run": True}
     for text, needle in [
         ("quality_gates: {max_blocker: 0}\n", "not a known gate"),
         ("quality_gates: {max_high: -1}\n", "max_high must be a whole number"),

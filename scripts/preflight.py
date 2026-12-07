@@ -2,11 +2,18 @@
 """Validate the QA config, check safety rules, and create the run directory.
 
 Usage:
-  preflight.py [--config .qa/config.yaml] [--root .]
+  preflight.py [--config .qa/config.yaml] [--profile .qa/profile.yaml] [--root .]
 
 On success, prints a JSON summary including "run_dir" and exits 0. The run
-directory holds run.json, progress.md, the empty findings.jsonl, coverage.csv,
-persona_goals.csv and risks.csv, and a test-plan.md template to fill in.
+directory holds run.json, progress.md, the empty findings.jsonl, coverage.csv
+and persona_goals.csv, risks.csv, and a test-plan.md template to fill in.
+
+The app profile (.qa/profile.yaml, optional; references/profile.md) says what
+this particular app is and which cases must be tested on every run. Preflight
+validates it and copies the cases that apply to this run (by depth, target type
+and roles) into run.json "must_test"; summarize.py then requires each one in
+coverage.csv. Risks carried forward from earlier runs (.qa/risks.csv) are copied
+into the new risks.csv as a starting point.
 On any error, nothing is created; the errors say exactly what to fix, and it exits 1.
 Secret values are never printed: environment variables are only reported as set/missing.
 Requires PyYAML (pip install pyyaml).
@@ -62,15 +69,26 @@ DEFAULT_LIMITS = {"max_hours": 8, "max_requests_per_second": 2, "parallel_agents
 # Exit criteria for the release recommendation summarize.py computes (references/test-strategy.md §6).
 # max_*: counted findings allowed per severity (None = no limit).
 DEFAULT_GATES = {"max_critical": 0, "max_high": 0, "max_medium": None, "max_low": None,
-                 "min_coverage": 0.7, "high_risks_tested": True}
+                 "min_coverage": 0.7, "high_risks_tested": True, "must_tests_run": True}
 BROWSERS = {"chromium", "firefox", "webkit"}
 SIZE_RE = re.compile(r"^\d+x\d+$")
 TOOLS = ["tmux", "node", "npx", "playwright", "agent-browser", "maestro", "adb", "xcrun", "git", "python3",
          "curl", "lighthouse"]
 
-COVERAGE_HEADER = "area,check,result,finding_ids,note,risk_ids\n"
+COVERAGE_HEADER = "area,check,result,finding_ids,note,risk_ids,case_ids\n"
 RISKS_HEADER = "id,area,risk,likelihood,impact,note\n"
 PERSONA_HEADER = "persona,goal,result,steps,dead_ends,backtracks,steps_to_first_value,notes\n"
+
+# --- app profile (references/profile.md) ---------------------------------------------
+# Kinds of app with a checklist in references/app-kinds.md (one "## <kind>" heading each).
+APP_KINDS = ["commerce", "saas", "marketplace", "booking", "fintech", "health", "social", "messaging", "content",
+             "files", "data", "devtool", "ai", "game", "iot", "education"]
+PROFILE_KEYS = {"app", "must_test", "fragile_areas", "test_data"}
+APP_KEYS = {"name", "summary", "kinds", "users", "core_journeys"}
+CASE_KEYS = {"id", "title", "area", "steps", "charter", "expect", "release_blocker", "roles", "depths",
+             "platforms", "data", "note"}
+CASE_ID_RE = re.compile(r"^MT\d+$")
+PSEUDO_ROLES = {"logged_out", "new_user"}  # roles a case may name besides the configured accounts
 PROGRESS_TEMPLATE = """# Progress: {run_id}
 
 Tick each phase when it is finished. If the run stops, resume from the first unticked phase.
@@ -78,14 +96,14 @@ Tick each phase when it is finished. If the run stops, resume from the first unt
 - [x] 0. Preflight (preflight.py passed)
 - [ ] 0b. Smoke test + test strategy (smoke in run.json, risks.csv, test-plan.md)
 - [ ] 1. Cold-start persona pass (code-blind)
-- [ ] 2. Inventory + coverage pass (+ exploratory sessions on high risks)
+- [ ] 2. Inventory + coverage pass (+ must-test cases from the profile, exploratory sessions on high risks)
 - [ ] 3. Edge cases + destructive block (throwaway accounts only, last)
 - [ ] 4. Code-level pass incl. security review (report-only)
 - [ ] 4b. Ship test (build, check, install, run the package)
 - [ ] 5. Verification pass (independent)
 - [ ] 6. Regression tests
 - [ ] 7. Secret scan (secret_scan.py --fix exits 0)
-- [ ] 8. Report (summarize.py passes, report.md written)
+- [ ] 8. Report (summarize.py passes, report.md written, carry_forward.py run)
 - [ ] 9. Cleanup (created data removed or listed)
 
 ## Notes / where I stopped
@@ -106,6 +124,9 @@ The full list is in risks.csv. How each high risk will be tested:
 
 | Risk | Level | Technique or charter | Data and accounts |
 |---|---|---|---|
+
+## Must-test cases (from the app profile)
+{must_test}
 
 ## Environment matrix
 Browsers × viewports × roles × locales, devices or terminal sizes (scripts/pairwise.py when combinations multiply).
@@ -159,9 +180,113 @@ def git(root: Path, *args: str) -> str | None:
         return None
 
 
+def str_list(value, name: str, errors: list[str]) -> list[str]:
+    """A list of non-empty strings, or an error."""
+    items = as_list(value, name, errors)
+    bad = [x for x in items if not isinstance(x, str) or not x.strip()]
+    if bad:
+        errors.append(f"{name} must be a list of non-empty strings; got {bad[0]!r}")
+        return []
+    return items
+
+
+def load_profile(path: Path, yaml, ttype, depth, roles: set, errors: list[str], warnings: list[str]):
+    """Validate the app profile. Returns (profile, raw text, cases that apply to this run, skipped cases)."""
+    if not path.exists():
+        warnings.append(f"no app profile at {path.name}: the run uses only the generic checklists. Add one to make "
+                        "every run test this app's own must-test cases (references/profile.md); the run will "
+                        "draft one in profile-suggestions.md")
+        return None, "", [], []
+    raw = path.read_text()
+    try:
+        prof = yaml.safe_load(raw) or {}
+    except yaml.YAMLError as e:
+        errors.append(f"profile is not valid YAML: {e}")
+        return None, raw, [], []
+    if not isinstance(prof, dict):
+        errors.append(f"profile must be a YAML mapping (app:, must_test:, ...); got {type(prof).__name__}")
+        return None, raw, [], []
+    for k in sorted(set(prof) - PROFILE_KEYS):
+        errors.append(f"profile: '{k}' is not a known key; known: {sorted(PROFILE_KEYS)}")
+
+    app = as_dict(prof.get("app"), "profile app", errors)
+    for k in sorted(set(app) - APP_KEYS):
+        errors.append(f"profile app.{k} is not a known key; known: {sorted(APP_KEYS)}")
+    for k in ("name", "summary"):
+        if k in app and (not isinstance(app[k], str) or not app[k].strip()):
+            errors.append(f"profile app.{k} must be a non-empty string")
+    for k in ("users", "core_journeys"):
+        str_list(app.get(k), f"profile app.{k}", errors)
+    for kind in str_list(app.get("kinds"), "profile app.kinds", errors):
+        if kind not in APP_KINDS:
+            errors.append(f"profile app.kinds: '{kind}' is not a known kind; known: {APP_KINDS} "
+                          "(references/app-kinds.md). Leave it out if none fits")
+
+    for i, fa in enumerate(as_list(prof.get("fragile_areas"), "profile fragile_areas", errors)):
+        if not isinstance(fa, dict) or not str(fa.get("area") or "").strip() or not str(fa.get("note") or "").strip():
+            errors.append(f"profile fragile_areas[{i}] needs 'area' and 'note' (what went wrong there before)")
+    str_list(prof.get("test_data"), "profile test_data", errors)
+
+    applies, skipped, seen = [], [], set()
+    for i, case in enumerate(as_list(prof.get("must_test"), "profile must_test", errors)):
+        if not isinstance(case, dict):
+            errors.append(f"profile must_test[{i}] must be a mapping with id, title, area and steps or a charter")
+            continue
+        cid = case.get("id")
+        where = f"profile must_test {cid}" if isinstance(cid, str) else f"profile must_test[{i}]"
+        if not isinstance(cid, str) or not CASE_ID_RE.match(cid):
+            errors.append(f"{where}: id must look like MT1")
+        elif cid in seen:
+            errors.append(f"{where}: id is used more than once")
+        seen.add(cid)
+        for k in sorted(set(case) - CASE_KEYS):
+            errors.append(f"{where}: '{k}' is not a known key; known: {sorted(CASE_KEYS)}")
+        for k in ("title", "area"):
+            if not isinstance(case.get(k), str) or not case[k].strip():
+                errors.append(f"{where}: '{k}' must be a non-empty string")
+        steps = str_list(case.get("steps"), f"{where} steps", errors)
+        charter = case.get("charter")
+        if charter is not None and (not isinstance(charter, str) or not charter.strip()):
+            errors.append(f"{where}: charter must be one sentence (Explore <area> with <resources> to discover <information>)")
+        if bool(steps) == bool(charter):
+            errors.append(f"{where}: give either 'steps' (a scripted case) or a 'charter' (an exploratory session), not "
+                          "both or neither")
+        if steps and (not isinstance(case.get("expect"), str) or not case["expect"].strip()):
+            errors.append(f"{where}: a case with steps needs 'expect': what should happen")
+        if not isinstance(case.get("release_blocker", False), bool):
+            errors.append(f"{where}: release_blocker must be true or false")
+        for k in ("data", "note"):
+            if k in case and not isinstance(case[k], str):
+                errors.append(f"{where}: '{k}' must be a string")
+        case_roles = str_list(case.get("roles"), f"{where} roles", errors)
+        for r in case_roles:
+            if r not in roles and r not in PSEUDO_ROLES:
+                errors.append(f"{where}: role '{r}' is not in the config's accounts; use one of "
+                              f"{sorted(roles | PSEUDO_ROLES)}")
+        depths = str_list(case.get("depths"), f"{where} depths", errors)
+        for d in depths:
+            if d not in DEPTHS:
+                errors.append(f"{where}: depths entry '{d}' must be one of {sorted(DEPTHS)}")
+        platforms = str_list(case.get("platforms"), f"{where} platforms", errors)
+        for t in platforms:
+            if t not in TARGET_TYPES:
+                errors.append(f"{where}: platforms entry '{t}' must be one of {sorted(TARGET_TYPES)}")
+        if depths and depth not in depths:
+            skipped.append({"id": cid, "reason": f"runs only at depth {', '.join(depths)}"})
+        elif platforms and ttype not in platforms:
+            skipped.append({"id": cid, "reason": f"only for {', '.join(platforms)} targets"})
+        else:
+            applies.append({k: case[k] for k in ("id", "title", "area", "steps", "charter", "expect", "release_blocker",
+                                                  "roles", "data", "note") if k in case})
+    if prof.get("must_test") is not None and not applies and not skipped and not errors:
+        warnings.append("profile must_test is empty: list the cases this app must pass on every run")
+    return prof, raw, applies, skipped
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--config", default=".qa/config.yaml")
+    ap.add_argument("--profile", default=".qa/profile.yaml", help="the app profile (optional; references/profile.md)")
     ap.add_argument("--root", default=".", help="project root (where .qa/ lives)")
     a = ap.parse_args()
 
@@ -284,6 +409,25 @@ def main() -> int:
         if len(val) >= 6 and val in raw:
             errors.append("a secret value appears literally in the config file; remove it and keep secrets only in env vars or an untracked credentials file")
             break
+
+    # --- app profile ----------------------------------------------------------------
+    profile_path = (root / a.profile) if not Path(a.profile).is_absolute() else Path(a.profile)
+    profile, profile_raw, must_test, must_test_skipped = load_profile(
+        profile_path, yaml, ttype, depth, {str(r) for r in roles}, errors, warnings)
+    for val in secret_values:
+        if len(val) >= 6 and val in profile_raw:
+            errors.append("a secret value appears literally in the profile; profiles are committed, so refer to "
+                          "accounts by role instead")
+            break
+    carried = Path(root / ".qa" / "risks.csv")
+    carried_rows: list[str] = []
+    if carried.exists():
+        lines = carried.read_text().splitlines()
+        if not lines or lines[0].strip() != RISKS_HEADER.strip():
+            errors.append(f".qa/risks.csv must start with the header {RISKS_HEADER.strip()} (carry_forward.py writes it)")
+        else:
+            carried_rows = [line for line in lines[1:] if line.strip()]
+    app_map = root / ".qa" / "app-map.md"
 
     signup = as_dict(cfg.get("signup"), "signup", errors)
     if signup.get("allowed"):
@@ -411,8 +555,8 @@ def main() -> int:
             errors.append(f"quality_gates.{k} must be a whole number >= 0, or null for no limit; got {v!r}")
         elif k == "min_coverage" and (isinstance(v, bool) or not isinstance(v, (int, float)) or not 0 <= v <= 1):
             errors.append(f"quality_gates.min_coverage must be a share between 0 and 1 (e.g. 0.8); got {v!r}")
-        elif k == "high_risks_tested" and not isinstance(v, bool):
-            errors.append(f"quality_gates.high_risks_tested must be true or false; got {v!r}")
+        elif k in ("high_risks_tested", "must_tests_run") and not isinstance(v, bool):
+            errors.append(f"quality_gates.{k} must be true or false; got {v!r}")
         else:
             gates[k] = v
 
@@ -454,12 +598,21 @@ def main() -> int:
     (run_dir / "logs" / "actions.jsonl").touch()  # every state-changing action, for audit and cleanup
     (run_dir / "coverage.csv").write_text(COVERAGE_HEADER)
     (run_dir / "persona_goals.csv").write_text(PERSONA_HEADER)
-    (run_dir / "risks.csv").write_text(RISKS_HEADER)
+    (run_dir / "risks.csv").write_text(RISKS_HEADER + "".join(r + "\n" for r in carried_rows))
     (run_dir / "progress.md").write_text(PROGRESS_TEMPLATE.format(run_id=run_id))
     target_desc = target.get("url") or target.get("base_url") or target.get("app_id") or target.get("app_build") or \
         " ".join(map(str, target.get("command") or [])) or ttype
+    if must_test:
+        mt_lines = ["Each one gets at least one coverage.csv row with its id in case_ids (references/profile.md §3).", "",
+                    "| Case | Area | Title | Blocker | Roles |", "|---|---|---|---|---|"]
+        mt_lines += [f"| {c['id']} | {c['area']} | {c['title']} | {'yes' if c.get('release_blocker') else ''} | "
+                     f"{', '.join(c.get('roles') or [])} |" for c in must_test]
+    else:
+        mt_lines = ["- none" + (" apply to this run" if profile else " (no .qa/profile.yaml)")]
+    mt_lines += [f"- Skipped {s['id']}: {s['reason']}" for s in must_test_skipped]
     (run_dir / "test-plan.md").write_text(TEST_PLAN_TEMPLATE.format(
         run_id=run_id, target=f"{ttype} {target_desc}", environment=env_name, depth=depth, max_hours=limits["max_hours"],
+        must_test="\n".join(mt_lines),
         gates="\n".join(f"- {k}: {'no limit' if v is None else str(v).lower() if isinstance(v, bool) else v}"
                        for k, v in gates.items())))
 
@@ -509,6 +662,13 @@ def main() -> int:
         "quality_gates": gates,
         "requirements": requirements,
         "observability": observability or None,
+        "profile": {"path": str(profile_path.relative_to(root)) if profile_path.is_relative_to(root) else str(profile_path),
+                    "sha256": hashlib.sha256(profile_raw.encode()).hexdigest()[:16],
+                    "kinds": (profile.get("app") or {}).get("kinds") or []} if profile else None,
+        "must_test": must_test,  # the profile's cases for this run; summarize.py requires each in coverage.csv
+        "must_test_skipped": must_test_skipped,
+        "carried_risks": len(carried_rows),  # rows copied from .qa/risks.csv into risks.csv
+        "app_map": ".qa/app-map.md" if app_map.exists() else None,  # read it after Phase 1, never before
     }
     (run_dir / "run.json").write_text(json.dumps(run_info, indent=2))
 
@@ -516,6 +676,9 @@ def main() -> int:
                       "scope": scope.get("mode", "full"),
                       "changed_files": len(changed_files) if changed_files is not None else None,
                       "allowed_actions": actions, "limits": limits, "quality_gates": gates, "env": env_status, "tools": tools,
+                      "profile": bool(profile), "must_test": [c["id"] for c in must_test],
+                      "must_test_skipped": must_test_skipped, "carried_risks": len(carried_rows),
+                      "app_map": run_info["app_map"],
                       "gitignore_updated": gitignore_updated, "warnings": warnings}, indent=2))
     return 0
 

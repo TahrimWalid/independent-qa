@@ -81,10 +81,11 @@ Severity is not priority. Severity says how bad it is for a user who hits it. Pr
 
 ## coverage.csv
 
-`area,check,result,finding_ids,note,risk_ids`
+`area,check,result,finding_ids,note,risk_ids,case_ids`
 
 - **result:** `pass | fail | na | not_tested`.
 - **risk_ids:** the risks from `risks.csv` this check covers, separated by spaces (`test-strategy.md` §3). Every risk must be linked to at least one row. A risk you decided not to test gets a `not_tested` row that says why.
+- **case_ids:** the must-test cases from the app profile (`run.json` `must_test`, `profile.md`) this row runs, e.g. `MT1`. Every case must be linked to at least one row; one row per case and role is clearest. A case you couldn't run gets a `not_tested` row that says why.
 - A note containing a comma must be in double quotes, as usual in CSV.
 - Every `fail` lists its finding id(s), separated by spaces or semicolons.
 - Every `not_tested` has a reason in `note`: "time budget", "captcha blocks testing", "no model configured", "environment unavailable"…
@@ -134,6 +135,10 @@ priority; `--top N` to change), model/API spend>
 
 Docs problems are listed separately in docs-issues.md, which summarize.py writes from the `kind: docs` findings.
 
+## Must-test cases
+From the summary's must-test table: each case from .qa/profile.yaml and its result. For failed and untested ones,
+one line on why. List the suggestions in profile-suggestions.md (new cases, out-of-date steps) for the team to accept.
+
 ## Test strategy
 The risks (risks.csv) and how each high one was tested, the environment matrix that was actually covered, exploratory
 sessions with their charters and one-line debriefs, and where the plan changed during the run and why (test-plan.md).
@@ -173,8 +178,8 @@ Inventory, full coverage matrix, secret-scan result (files redacted/deleted), cl
 
 **Release recommendation** (`test-strategy.md` §6), from the `quality_gates` that `preflight.py` copied into `run.json`:
 - **BLOCKED:** the smoke test failed. No score is given.
-- **NO-GO:** counted findings exceed a `max_*` gate (by default, any counted critical or high).
-- **INCONCLUSIVE:** no finding gate was exceeded, but coverage is below `min_coverage`, or a high risk wasn't fully tested.
+- **NO-GO:** counted findings exceed a `max_*` gate (by default, any counted critical or high), or a must-test case marked `release_blocker` failed with a counted finding.
+- **INCONCLUSIVE:** no finding gate was exceeded, but coverage is below `min_coverage`, a high risk wasn't fully tested, or a must-test case wasn't fully tested.
 - **GO:** every gate passed.
 
 **Score:**

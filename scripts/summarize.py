@@ -16,14 +16,20 @@ The summary opens with the release recommendation, worked out from the
 quality gates in run.json (references/test-strategy.md §6):
   BLOCKED       the smoke test failed, so the build could not be tested
   NO-GO         counted findings exceed a max_* gate
+  NO-GO         also: a must-test case marked release_blocker failed
   INCONCLUSIVE  no finding gate exceeded, but too little was tested to recommend
-                shipping (coverage below min_coverage, or a high risk not fully tested)
+                shipping (coverage below min_coverage, a high risk not fully tested,
+                or a must-test case from the app profile not fully tested)
   GO            every gate passes
 It is advisory: a person owns the decision to ship.
 
 The score and the gates use only confirmed and intermittent findings, minus
 security notes below 0.8 confidence. Simulated persona results are reported
 separately and never change either.
+
+Must-test cases (run.json "must_test", copied from .qa/profile.yaml by
+preflight.py) must each be linked to at least one coverage.csv row through
+its case_ids column; the summary lists each case's result.
 
 With --previous, findings are matched to the earlier run by `fingerprint`
 (falling back to the title) and listed as new / still present / not reported
@@ -60,10 +66,11 @@ COVERAGE_PENALTY = 10
 
 # Quality gates (preflight.py copies them into run.json; these are the defaults).
 DEFAULT_GATES = {"max_critical": 0, "max_high": 0, "max_medium": None, "max_low": None,
-                 "min_coverage": 0.7, "high_risks_tested": True}
+                 "min_coverage": 0.7, "high_risks_tested": True, "must_tests_run": True}
 
 ID_RE = re.compile(r"^QA-\d{3,}$")
 RISK_ID_RE = re.compile(r"^R\d+$")
+CASE_ID_RE = re.compile(r"^MT\d+$")
 
 
 def split_ids(text: str | None) -> list[str]:
@@ -207,10 +214,22 @@ def main() -> int:
             errors.append(f"run.json quality_gates.{k} must be a whole number >= 0 or null; got {v!r}")
         elif k == "min_coverage" and (isinstance(v, bool) or not isinstance(v, (int, float)) or not 0 <= v <= 1):
             errors.append(f"run.json quality_gates.min_coverage must be between 0 and 1; got {v!r}")
-        elif k == "high_risks_tested" and not isinstance(v, bool):
-            errors.append(f"run.json quality_gates.high_risks_tested must be true or false; got {v!r}")
+        elif k in ("high_risks_tested", "must_tests_run") and not isinstance(v, bool):
+            errors.append(f"run.json quality_gates.{k} must be true or false; got {v!r}")
         else:
             gates[k] = v
+
+    # --- must-test cases from the app profile (copied into run.json by preflight.py) ---
+    cases: dict[str, dict] = {}
+    raw_cases = run_info.get("must_test") or []
+    if not isinstance(raw_cases, list):
+        errors.append("run.json 'must_test' must be a list; preflight.py writes it from .qa/profile.yaml")
+        raw_cases = []
+    for c in raw_cases:
+        if not isinstance(c, dict) or not CASE_ID_RE.match(str(c.get("id", ""))) or c["id"] in cases:
+            errors.append(f"run.json must_test entry {c!r} is malformed; never edit it by hand, re-run preflight.py")
+            continue
+        cases[c["id"]] = {**c, "rows": []}
 
     # --- findings ---------------------------------------------------------------
     findings: list[dict] = []
@@ -298,6 +317,12 @@ def main() -> int:
                                       "(a note containing a comma must be in quotes)")
                     else:
                         risks[rid]["rows"].append(row)
+                for cid in split_ids(row.get("case_ids")):
+                    if cid not in cases:
+                        errors.append(f"coverage.csv line {n}: case {cid} is not a must-test case of this run "
+                                      "(run.json must_test)")
+                    else:
+                        cases[cid]["rows"].append(row)
                 coverage.append(row)
         if not coverage:
             errors.append("coverage.csv has no rows: record what was and was not tested")
@@ -310,6 +335,22 @@ def main() -> int:
         if not r["rows"] and not blocked:
             errors.append(f"{r['id']} is not linked to any check: list it in risk_ids of the coverage rows that test it, "
                           "or add a not_tested row saying why it wasn't tested")
+
+    for c in cases.values():
+        tested_rows = [x for x in c["rows"] if x["result"] in ("pass", "fail")]
+        untested_rows = [x for x in c["rows"] if x["result"] == "not_tested"]
+        c["status"] = ("failed" if any(x["result"] == "fail" for x in c["rows"])
+                       else "passed" if tested_rows and not untested_rows
+                       else "partial" if tested_rows
+                       else "na" if c["rows"] and all(x["result"] == "na" for x in c["rows"]) else "not_tested")
+        c["why"] = "; ".join(sorted({(x.get("note") or "").strip() for x in c["rows"]
+                                     if x["result"] in ("not_tested", "na") and (x.get("note") or "").strip()}))
+        c["finding_ids"] = sorted({i for x in c["rows"] for i in split_ids(x.get("finding_ids"))})
+        if not c["rows"] and not blocked:
+            errors.append(f"must-test {c['id']} ({c.get('title')}) has no coverage.csv row: put {c['id']} in case_ids "
+                          "of the rows that test it, or add a not_tested row saying why it wasn't tested")
+        if c["status"] == "na" and not c["why"]:
+            errors.append(f"must-test {c['id']} is only marked na: say in note why it doesn't apply to this build")
 
     # --- personas ----------------------------------------------------------------
     goals = []
@@ -364,6 +405,14 @@ def main() -> int:
     high_gaps = [r["id"] for r in risks.values() if r["level"] == "high" and r["status"] != "tested"]
     if gates["high_risks_tested"] and high_gaps:
         unsure.append(f"high risk(s) not fully tested: {', '.join(high_gaps)}")
+    counted_ids = {f["id"] for f in counted}
+    for c in cases.values():
+        real = [i for i in c["finding_ids"] if i in counted_ids]
+        if c["status"] == "failed" and c.get("release_blocker") and real:
+            no_go.append(f"must-test {c['id']} ({c.get('title')}) is a release blocker and failed: {', '.join(real)}")
+    case_gaps = [c["id"] for c in cases.values() if c["status"] in ("partial", "not_tested")]
+    if gates["must_tests_run"] and case_gaps:
+        unsure.append(f"must-test case(s) not fully tested: {', '.join(case_gaps)}")
     if blocked:
         verdict, reasons = "BLOCKED", [f"the smoke test failed: {smoke.get('notes')}"]
     elif no_go:
@@ -401,6 +450,21 @@ def main() -> int:
     out += ["", f"**Smoke test:** {'passed' if smoke['passed'] else 'FAILED'}"
                 + (f" ({smoke['notes']})" if str(smoke.get("notes") or "").strip() else ""),
             "", f"**Independence of the new-user pass:** {independence}", ""]
+    if cases:
+        counts = Counter(c["status"] for c in cases.values())
+        label = {"passed": "passed", "failed": "failed", "partial": "partly tested", "not_tested": "not tested",
+                 "na": "not applicable"}
+        out += ["### Must-test cases (from the app profile)",
+                " · ".join(f"{label[k]} {counts[k]}" for k in label if counts.get(k)) + f" (of {len(cases)})", "",
+                "| Case | Area | Title | Result | Findings | Note |", "|---|---|---|---|---|---|"]
+        for c in cases.values():
+            out.append(f"| {c['id']}{' (blocker)' if c.get('release_blocker') else ''} | {c.get('area', '')} | "
+                       f"{c.get('title', '')} | {label[c['status']]} | {', '.join(c['finding_ids'])} | {c['why']} |")
+        out.append("")
+    skipped = run_info.get("must_test_skipped") or []
+    if isinstance(skipped, list) and skipped:
+        out += ["Must-test cases not in this run: " + "; ".join(
+            f"{x.get('id')} ({x.get('reason')})" for x in skipped if isinstance(x, dict)), ""]
     residual = sorted((r for r in risks.values() if r["status"] != "tested"),
                       key=lambda r: (-r["score"], int(r["id"][1:])))
     if residual:

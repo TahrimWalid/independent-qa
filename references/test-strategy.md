@@ -39,7 +39,7 @@ Either way, set `"smoke": {"passed": false, "notes": "<what failed, what was ret
 
 Before calling behaviour wrong, know what "right" is. In order of strength:
 
-1. **Requirements** listed in the config's `requirements:` (specs, user stories, acceptance criteria, tickets).
+1. **Requirements** listed in the config's `requirements:` (specs, user stories, acceptance criteria, tickets), and the `expect` of each must-test case in the app profile (`profile.md`).
 2. **The product's own claims**: docs, README, help text, onboarding copy, the API spec, marketing pages.
 3. **The product's own behaviour elsewhere**: the same thing done differently on two screens, or two numbers that should match but don't.
 4. **Standards**: WCAG 2.2, HTTP semantics, platform guidelines, laws such as privacy and accessibility rules.
@@ -54,7 +54,7 @@ Persona independence still comes first (`personas.md`): read the requirements be
 
 ## 3. Risk analysis (`risks.csv`)
 
-A risk is something that could go wrong and would matter: "an order is charged twice when the user double-clicks Pay", not "checkout". Write the first list in Phase 0b from the config, the requirements, the product's docs, the diff (in diff mode), what the smoke test showed, and earlier runs (`.qa/runs/*/findings.jsonl`, `.qa/escaped.jsonl`). Add to it in Phase 2, once the code may be read: a raw query, a missing permission check or tangled money logic each makes a risk more likely.
+A risk is something that could go wrong and would matter: "an order is charged twice when the user double-clicks Pay", not "checkout". Write the first list in Phase 0b from the config, the requirements, the product's docs, the diff (in diff mode), what the smoke test showed, and earlier runs (`.qa/runs/*/findings.jsonl`, `.qa/escaped.jsonl`). With an app profile (`profile.md`), `risks.csv` already holds the risks carried forward from the last run: re-score them. Add the usual risks of the profile's `app.kinds` (`app-kinds.md`), and raise likelihood in its `fragile_areas`. Add to it in Phase 2, once the code may be read: a raw query, a missing permission check or tangled money logic each makes a risk more likely.
 
 `risks.csv` columns: `id,area,risk,likelihood,impact,note`
 
@@ -136,6 +136,7 @@ quality_gates:
   max_low: null
   min_coverage: 0.7       # share of applicable checks that must be tested
   high_risks_tested: true # every high risk fully tested
+  must_tests_run: true    # every must-test case from the app profile tested (profile.md)
 ```
 
 `preflight.py` copies them into `run.json`, and `summarize.py` puts a recommendation at the top of `summary.md`:
@@ -143,8 +144,8 @@ quality_gates:
 | Recommendation | When | What the report must add |
 |---|---|---|
 | **BLOCKED** | The smoke test failed. | What failed and what would unblock testing. No score is given. |
-| **NO-GO** | Counted findings exceed a `max_*` gate. | The findings that block release, and what would change the call: fix them, then re-test. |
-| **INCONCLUSIVE** | No finding gate was exceeded, but coverage is below `min_coverage`, or a high risk wasn't fully tested. | What still has to be tested before anyone can decide. |
+| **NO-GO** | Counted findings exceed a `max_*` gate, or a must-test case marked `release_blocker` failed with a counted finding. | The findings that block release, and what would change the call: fix them, then re-test. |
+| **INCONCLUSIVE** | No finding gate was exceeded, but coverage is below `min_coverage`, a high risk wasn't fully tested, or a must-test case wasn't fully tested. | What still has to be tested before anyone can decide. |
 | **GO** | Every gate passed. | The known issues and residual risks that ship with it. |
 
 Counted findings are confirmed and intermittent ones, minus security notes below 0.8 confidence: the same findings the score uses.

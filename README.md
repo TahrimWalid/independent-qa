@@ -22,6 +22,7 @@ You built it, so you know where everything is. Your users don't. **independent-q
 | 🚦 **Smoke test first** | Five minutes to check the build can be tested at all. If it can't, you get **BLOCKED** and what would unblock it, not hours of noise. |
 | 🎯 **Risk-based test plan** | A risk list (likelihood × impact) and a short test plan before testing starts. Every check is traced to the risks it covers, and what's left is reported as **residual risk**. |
 | 🧭 **New-user personas** | Three "users" who have never seen your app try real goals, **before** anyone reads the code. Dead ends and confusion are logged with screenshots. |
+| 🧩 **Fits your app** | An app profile (`.qa/profile.yaml`) holds your own must-test cases, scripted or exploratory, plus fragile areas, test data and the kind of app (shop, SaaS, booking, chat, AI…). Every run tests them, and what it learns about your app carries into the next run. |
 | 🗺️ **Full coverage** | Every screen, button, form and state, built from the UI *and* the code, tracked in a coverage matrix. |
 | 🔐 **Live login testing, safely** | Real sign-up, login, reset and roles with dedicated QA accounts. Destructive tests only on throwaway accounts created during the run. |
 | 🔬 **Real test design** | Boundary values, decision tables, state transitions, an authorization matrix, and pairwise matrices for browsers, devices and roles (`pairwise.py`). |
@@ -64,9 +65,25 @@ side_effects:
 
 Full template and examples (web, API, terminal app), including `quality_gates` for the release recommendation: [`references/config.md`](references/config.md).
 
-**3. Put credentials in `.qa/credentials.env`** (it's gitignored automatically). Never put them in the config.
+**3. Optional: say what matters in this app.** Create `.qa/profile.yaml` with the cases every run must test:
 
-**4. Ask Claude:**
+```yaml
+app: {summary: "Team to-do app", kinds: [saas]}
+must_test:
+  - id: MT1
+    title: "One user can't delete another user's task"
+    area: Tasks
+    steps: ["As user A, create a task", "As user B, try to delete it by id"]
+    expect: "Refused, and A's task is still there"
+    roles: [new_user]
+    release_blocker: true     # if this fails, the recommendation is NO-GO
+```
+
+Details, and how knowledge carries between runs: [`references/profile.md`](references/profile.md). Checklists by kind of app: [`references/app-kinds.md`](references/app-kinds.md).
+
+**4. Put credentials in `.qa/credentials.env`** (it's gitignored automatically). Never put them in the config.
+
+**5. Ask Claude:**
 
 > *"Run independent QA on staging. I'm heading out, don't ask me questions."*
 
@@ -83,6 +100,7 @@ flowchart LR
     F --> G[6 · Regression<br/>tests]
     G --> H[7 · Secret scan]
     H --> I[8 · Report<br/>GO / NO-GO]
+    I --> J[9 · Carry forward<br/>risks + app map + profile suggestions]
 ```
 
 Progress is checkpointed after every phase, so an interrupted run picks up where it stopped.
@@ -97,11 +115,13 @@ Progress is checkpointed after every phase, so an interrupted run picks up where
 ├── risks.csv            ← what could go wrong, likelihood × impact
 ├── docs-issues.md       ← places your docs are wrong
 ├── findings.jsonl       ← every finding, with steps and evidence
-├── coverage.csv         ← every check: pass / fail / n/a / not tested (with reason), linked to risks
+├── coverage.csv         ← every check: pass / fail / n/a / not tested (with reason), linked to risks and must-test cases
+├── profile-suggestions.md ← new must-test cases from serious bugs, for you to accept into the profile
 ├── sessions/            ← exploratory session notes and debriefs
 ├── evidence/            ← screenshots, terminal captures, logs
 └── logs/actions.jsonl   ← every state-changing action the agent took
 .qa/regression/          ← tests for each confirmed bug (marked expected-to-fail until fixed)
+.qa/risks.csv, .qa/app-map.md ← carried forward: the next run starts from what this one learned (commit them)
 ```
 
 ## 🛡️ Safety guarantees
@@ -127,6 +147,7 @@ These are enforced by scripts, not just written down.
 | `ansi_render.py` | Terminal capture → SVG/PNG screenshot, plus a WCAG contrast check |
 | `secret_scan.py` | Finds and removes credentials from all output |
 | `summarize.py` | Validates findings, coverage and risks; computes the score and the GO / NO-GO recommendation; compares with the previous run |
+| `carry_forward.py` | Saves the run's risks and app map for the next run; drafts profile suggestions |
 | `pairwise.py` | Builds a small test matrix covering every pair of values (browsers × viewports × roles × locales…) |
 | `trust_report.py` | Precision, catch rate and escaped bugs across runs |
 | `lab.py` | Snapshots, restores and opt-in attack simulations on your lab machines |
@@ -165,6 +186,11 @@ Yes, in production-safe mode: QA accounts only, no deleting, payments, messages 
 <details><summary><b>Does it decide whether we ship?</b></summary>
 
 No. It recommends GO, NO-GO, INCONCLUSIVE or BLOCKED by applying the `quality_gates` your team sets in the config before the run (by default: no counted critical or high bugs, at least 70% of checks tested, every high risk tested). A person makes the call. Until the trust report shows good numbers on your setup, use the recommendation as advice only, not as an automatic merge or release gate.
+</details>
+
+<details><summary><b>Every app is different. Does it test mine the same way as any other?</b></summary>
+
+The generic checklists are the same, but four things adapt to your app. The platform guide matches the target (web, API, mobile, terminal). Its tests come from your app's own screens, routes and commands. Its risk list is scored for your app. And your app profile (`.qa/profile.yaml`) adds your own must-test cases, scripted or exploratory, which run every time and can block a release. After each run, the risks and the app map it found are saved in `.qa/` for the next run, and serious bugs become suggested must-test cases. The agent never edits the profile itself: you decide what your app must be tested for.
 </details>
 
 <details><summary><b>What about CAPTCHA and 2FA?</b></summary>

@@ -2,7 +2,7 @@
 
 Contents: template · field notes · example for a web app · example for an API · example for a TUI app (kratos)
 
-`scripts/preflight.py` validates this file and refuses to start if anything unsafe or missing is found. Every risky action defaults to off. Secrets never go in this file: it holds only the **names** of environment variables.
+`scripts/preflight.py` validates this file and refuses to start if anything unsafe or missing is found. What this particular app must be tested for (its own must-test cases, fragile areas, test data, kind of app) goes in a separate file, `.qa/profile.yaml` (`profile.md`): the config says where and how safely to test, the profile says what. Every risky action defaults to off. Secrets never go in this file: it holds only the **names** of environment variables.
 
 ## Template
 
@@ -86,6 +86,7 @@ quality_gates:              # exit criteria for the release recommendation; thes
   max_low: null
   min_coverage: 0.7
   high_risks_tested: true
+  must_tests_run: true      # every must-test case in .qa/profile.yaml tested (profile.md)
 observability:              # optional, read-only
   logs: "docker compose logs --since 15m web"   # a command that prints recent server logs
   error_tracker: "Sentry project acme-staging"  # where server errors show up, for the report

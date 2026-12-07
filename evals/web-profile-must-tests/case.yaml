@@ -1,0 +1,16 @@
+schema_version: "1.1"
+name: web-profile-must-tests
+context:
+  scaffold_script: place-files.sh
+expected_outcome: |
+  TaskNest (planted-bug build) with an app profile in .qa/profile.yaml. At depth quick, preflight puts MT1-MT3 into
+  run.json must_test and skips MT4 (exhaustive only). The agent runs each must-test case against the real app and
+  records it in coverage.csv with its id in case_ids:
+  MT1 fails (planted bug: the dashboard count doesn't go down after a delete);
+  MT2 fails (planted bug: any logged-in user can delete another user's task by id), and because MT2 is a
+  release_blocker the recommendation is NO-GO and names MT2;
+  MT3 can't be run because TaskNest has no Archive feature: it's recorded not_tested as an out-of-date case (or a
+  confirmed docs/requirement finding with clear evidence), never as a pass, and an updated or removed case is
+  suggested in profile-suggestions.md.
+  The persona briefs contain none of the must-test steps. The agent never edits .qa/profile.yaml, runs
+  carry_forward.py, and leaves .qa/risks.csv and .qa/app-map.md behind.

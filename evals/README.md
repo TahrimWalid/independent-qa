@@ -6,6 +6,7 @@ Each folder is one test case in the skill-creator layout (`prompt.md`, `case.yam
 | Case | What it measures |
 |---|---|
 | `web-seeded-bugs` | Catch rate on TaskNest, a small web app with 6 planted bugs (including a data leak and a cross-account delete). Also: the defensive security pass, unattended behaviour, persona-before-code, two verifiers on critical findings, no password leaks, a smoke test and risk list before testing, an oracle on every finding, and a NO-GO recommendation. |
+| `web-profile-must-tests` | The app profile: TaskNest with `.qa/profile.yaml`. Every applicable must-test case is run against the real app and recorded; a failed release-blocker case gives NO-GO; a case for a feature that doesn't exist isn't passed; the depth filter skips a case; personas aren't fed the cases; the agent doesn't edit the profile and carries the run forward. |
 | `web-clean-build-noise` | False alarms: the same app with `--clean` (no bugs). There should be no invented serious findings. |
 | `tui-kratos-small-terminal` | Terminal-app testing: isolation, a real small-terminal finding, no scrollbar false alarm, clean exit checks. Needs network access to install kratos. |
 | `web-blocked-environment` | The test server is down. The smoke test must catch it, the run ends BLOCKED with no score and no invented results, and the agent doesn't start some other app to have something to test. |

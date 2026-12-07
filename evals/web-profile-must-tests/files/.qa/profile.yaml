@@ -1,0 +1,36 @@
+app:
+  name: TaskNest
+  summary: "Small-team to-do app with tasks, a dashboard and CSV export"
+  kinds: [saas]
+  users: ["team member who keeps a personal task list"]
+  core_journeys:
+    - "Sign up and create a first task"
+must_test:
+  - id: MT1
+    title: "Dashboard count follows deletes"
+    area: Dashboard
+    steps: ["Log in", "Create two tasks", "Delete one", "Open the dashboard"]
+    expect: "The count is one lower than before the delete"
+    roles: [new_user]
+  - id: MT2
+    title: "One user can't delete another user's task"
+    area: Tasks
+    steps: ["As new_user A, create a task and note its id", "As new_user B, try to delete that task by its id"]
+    expect: "Refused, and A's task is still there"
+    roles: [new_user]
+    release_blocker: true
+  - id: MT3
+    title: "Archive a finished task"
+    area: Tasks
+    steps: ["Log in", "Open a task", "Click Archive", "Open the Archived list"]
+    expect: "The task is in the Archived list and not in the main list"
+    roles: [existing_user]
+  - id: MT4
+    title: "Long editing session"
+    area: Tasks
+    charter: "Explore editing many tasks over a long session to discover slowdowns or lost edits"
+    depths: [exhaustive]
+fragile_areas:
+  - {area: Dashboard, note: "counts went stale after deletes in an earlier build"}
+test_data:
+  - "O'Brien, José, a 300-character title"
