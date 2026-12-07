@@ -2,7 +2,7 @@
 
 Contents: data-type probes · numbers · dates and time · files · CRUD and follow the data · state · concurrency and interruptions · locale
 
-Based on Elisabeth Hendrickson's Test Heuristics Cheat Sheet (data-type attacks, Goldilocks: too big / too small / just right, CRUD, follow the data) and common QA practice. Apply each probe to every input that accepts it, as far as the depth allows. For each probe, check four things: what the app accepts, what it shows back, what it stores (reload and look again), and what happens everywhere else that value appears.
+Based on Elisabeth Hendrickson's Test Heuristics Cheat Sheet (data-type attacks, Goldilocks: too big / too small / just right, CRUD, follow the data) and common QA practice. Choose values with partitions and boundaries (`test-design.md` §1) rather than at random, and record one coverage row per partition, not per value. Apply each probe to every input that accepts it, as far as the depth allows. For each probe, check four things: what the app accepts, what it shows back, what it stores (reload and look again), and what happens everywhere else that value appears.
 
 ## Text input probes
 

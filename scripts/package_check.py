@@ -95,8 +95,21 @@ def check_python(artifact: Path, src: Path) -> dict:
             "licence_files": licence[:10], "size_bytes": artifact.stat().st_size}
 
 
+def norm(p: str) -> str:
+    """'./bin/cli.js' -> 'bin/cli.js'. Only a leading './' is removed, so dot-files and dot-folders keep their names."""
+    while p.startswith("./"):
+        p = p[2:]
+    return p if p.startswith("../") else str(PurePosixPath(p))
+
+
 def check_npm(artifact: Path, project: Path) -> dict:
-    pkg = json.loads((project / "package.json").read_text())
+    pj = (project if project.is_dir() else project.parent) / "package.json"
+    if not pj.is_file():
+        sys.exit(f"package_check.py: no package.json in {pj.parent}; --src must be the npm project folder")
+    try:
+        pkg = json.loads(pj.read_text())
+    except json.JSONDecodeError as e:
+        sys.exit(f"package_check.py: {pj} is not valid JSON ({e})")
     names = [n[len("package/"):] if n.startswith("package/") else n for n in members(artifact)]
     present = set(names)
     targets: list[str] = []
@@ -104,7 +117,7 @@ def check_npm(artifact: Path, project: Path) -> dict:
         if isinstance(pkg.get(key), str):
             targets.append(pkg[key])
     bins = pkg.get("bin")
-    targets += [bins] if isinstance(bins, str) else list((bins or {}).values())
+    targets += [bins] if isinstance(bins, str) else [v for v in (bins or {}).values() if isinstance(v, str)]
 
     def walk_exports(e):
         if isinstance(e, str):
@@ -113,10 +126,9 @@ def check_npm(artifact: Path, project: Path) -> dict:
             for v in e.values():
                 walk_exports(v)
     walk_exports(pkg.get("exports"))
-    norm = lambda p: str(PurePosixPath(p.lstrip("./"))) if not p.startswith("../") else p  # noqa: E731
     missing = sorted({t for t in targets if "*" not in t and norm(t) not in present})
-    unmatched = [pat for pat in pkg.get("files") or []
-                 if not any(fnmatch.fnmatch(n, norm(pat)) or n.startswith(norm(pat).rstrip("/") + "/") or n == norm(pat) for n in present)]
+    unmatched = [pat for pat in pkg.get("files") or [] if isinstance(pat, str)
+                 and not any(fnmatch.fnmatch(n, norm(pat)) or n.startswith(norm(pat).rstrip("/") + "/") or n == norm(pat) for n in present)]
     return {"artifact": str(artifact), "name": pkg.get("name"), "version": pkg.get("version"),
             "missing_entry_targets": missing, "files_patterns_matching_nothing": unmatched,
             "file_count": len(present), "size_bytes": artifact.stat().st_size}
@@ -130,8 +142,11 @@ def main() -> int:
     ap.add_argument("--json", action="store_true")
     a = ap.parse_args()
     artifact, src = Path(a.artifact), Path(a.src)
-    if not artifact.exists() or not src.exists():
+    if not artifact.is_file() or not src.exists():
         print("package_check.py: artifact or --src path does not exist", file=sys.stderr)
+        return 2
+    if a.kind == "python" and not src.is_dir():
+        print("package_check.py: for python, --src must be the package folder (e.g. src/mypkg)", file=sys.stderr)
         return 2
     result = check_python(artifact, src) if a.kind == "python" else check_npm(artifact, src)
     missing = result.get("missing_from_package") or result.get("missing_entry_targets") or result.get("files_patterns_matching_nothing")

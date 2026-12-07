@@ -1,18 +1,29 @@
 #!/usr/bin/env python3
-"""Validate a QA run's findings and coverage, then compute the summary and score.
+"""Validate a QA run, then compute the summary, the score and the release recommendation.
 
 Usage:
-  summarize.py RUN_DIR [--previous PREVIOUS_RUN_DIR]
+  summarize.py RUN_DIR [--previous PREVIOUS_RUN_DIR] [--top N]
 
-Reads RUN_DIR/findings.jsonl, coverage.csv, persona_goals.csv and run.json.
-If anything is invalid (a confirmed finding with no evidence file, an
-unverified finding, a failed check that points at no finding...), it prints
+Reads RUN_DIR/run.json, findings.jsonl, coverage.csv, risks.csv and
+persona_goals.csv. If anything is invalid (a confirmed finding with no evidence
+file or no oracle, an unverified finding, a failed check that points at no
+finding, a risk that no check is linked to, no smoke-test result...), it prints
 every problem and exits 1 without writing a summary. Fix them and run it again.
-On success it writes RUN_DIR/summary.md (paste it into the report) and
-RUN_DIR/docs-issues.md (every confirmed `kind: docs` finding), and exits 0.
+On success it writes RUN_DIR/summary.md (paste it into the report unchanged)
+and RUN_DIR/docs-issues.md (every confirmed `kind: docs` finding), and exits 0.
 
-The score uses only confirmed and intermittent findings. Simulated persona
-results are reported separately and never change the score.
+The summary opens with the release recommendation, worked out from the
+quality gates in run.json (references/test-strategy.md §6):
+  BLOCKED       the smoke test failed, so the build could not be tested
+  NO-GO         counted findings exceed a max_* gate
+  INCONCLUSIVE  no finding gate exceeded, but too little was tested to recommend
+                shipping (coverage below min_coverage, or a high risk not fully tested)
+  GO            every gate passes
+It is advisory: a person owns the decision to ship.
+
+The score and the gates use only confirmed and intermittent findings, minus
+security notes below 0.8 confidence. Simulated persona results are reported
+separately and never change either.
 
 With --previous, findings are matched to the earlier run by `fingerprint`
 (falling back to the title) and listed as new / still present / not reported
@@ -31,11 +42,13 @@ from pathlib import Path
 SEVERITIES = ["critical", "high", "medium", "low"]
 STATUSES = {"confirmed", "intermittent", "not_reproduced", "unverified"}
 KINDS = {"functional", "ux", "accessibility", "security", "performance", "content", "data", "crash", "visual", "docs"}
-SOURCES = {"persona", "coverage", "edge", "code", "destructive"}
+SOURCES = {"persona", "coverage", "edge", "code", "destructive", "exploratory", "api"}
 COVERAGE_RESULTS = {"pass", "fail", "na", "not_tested"}
 PERSONA_RESULTS = {"success", "fail", "gave_up"}
 INTRODUCED = {"new", "pre_existing", "unknown"}
 DISPOSITIONS = {"fixed", "wrong", "intentional", "didnt_matter", "open"}
+PRIORITIES = ["P1", "P2", "P3", "P4"]
+DEFAULT_PRIORITY = {"critical": "P1", "high": "P2", "medium": "P3", "low": "P4"}
 MIN_VERIFIERS_SERIOUS = 2  # critical/high must be reproduced by two independent verifiers
 SECURITY_MIN_CONFIDENCE = 0.8  # security findings below this are "needs review", not counted
 
@@ -44,7 +57,103 @@ DEDUCTION = {"critical": 25, "high": 10, "medium": 3, "low": 1}
 LOW_CAP = 10              # low-severity findings can cost at most 10 points in total
 COVERAGE_TARGET = 0.70    # below 70% of applicable checks tested -> extra deduction
 COVERAGE_PENALTY = 10
+
+# Quality gates (preflight.py copies them into run.json; these are the defaults).
+DEFAULT_GATES = {"max_critical": 0, "max_high": 0, "max_medium": None, "max_low": None,
+                 "min_coverage": 0.7, "high_risks_tested": True}
+
 ID_RE = re.compile(r"^QA-\d{3,}$")
+RISK_ID_RE = re.compile(r"^R\d+$")
+
+
+def split_ids(text: str | None) -> list[str]:
+    return [i.strip() for i in (text or "").replace(";", " ").replace(",", " ").split() if i.strip()]
+
+
+def gate_text(key: str, value) -> str:
+    if value is None:
+        return "no limit"
+    if isinstance(value, bool):
+        return "yes" if value else "no"
+    return f"{float(value):.0%}" if key == "min_coverage" else str(value)
+
+
+def risk_level(score: int) -> str:
+    return "high" if score >= 6 else "medium" if score >= 3 else "low"
+
+
+def validate_finding(f: dict, fid: str, run: Path, run_root: Path, errors: list[str]) -> None:
+    if not ID_RE.match(str(f.get("id", ""))):
+        errors.append(f"{fid}: id must look like QA-001")
+    for key in ("title", "where", "expected", "actual"):
+        if not str(f.get(key, "")).strip():
+            errors.append(f"{fid}: '{key}' is empty")
+    if f.get("severity") not in SEVERITIES:
+        errors.append(f"{fid}: severity must be one of {SEVERITIES}")
+    if f.get("status") not in STATUSES:
+        errors.append(f"{fid}: status must be one of {sorted(STATUSES)}")
+    if f.get("kind") not in KINDS:
+        errors.append(f"{fid}: kind must be one of {sorted(KINDS)}")
+    if f.get("source") not in SOURCES:
+        errors.append(f"{fid}: source must be one of {sorted(SOURCES)}")
+    if f.get("status") == "unverified":
+        errors.append(f"{fid}: still 'unverified'. Run the verification pass and set confirmed / intermittent / not_reproduced")
+    if f.get("status") in ("confirmed", "intermittent"):
+        steps = f.get("steps") or []
+        if not isinstance(steps, list) or not steps or not all(isinstance(x, str) and x.strip() for x in steps):
+            errors.append(f"{fid}: confirmed/intermittent findings need a non-empty 'steps' list of strings")
+        ev = f.get("evidence") or []
+        if isinstance(ev, str):
+            ev = [ev]
+        if not isinstance(ev, list) or not ev:
+            errors.append(f"{fid}: confirmed/intermittent findings need at least one evidence file")
+            ev = []
+        for e in ev:
+            path = (run / str(e)).resolve()
+            if path != run_root and run_root not in path.parents:
+                errors.append(f"{fid}: evidence must be inside the run directory (got {e}); copy it into evidence/")
+            elif not path.is_file():
+                errors.append(f"{fid}: evidence file not found: {e} (paths are relative to the run directory)")
+        m = re.match(r"^(\d+)/(\d+)$", str(f.get("repro", "")))
+        if not m:
+            errors.append(f"{fid}: 'repro' must record attempts like '2/2' or '1/3'")
+        elif not 0 < int(m.group(1)) <= int(m.group(2)):
+            errors.append(f"{fid}: 'repro' {f.get('repro')} must have between 1 and all attempts reproducing it")
+        verifiers = f.get("verifiers", 0) or 0
+        if isinstance(verifiers, bool) or not isinstance(verifiers, int) or verifiers < 0:
+            errors.append(f"{fid}: 'verifiers' must be a whole number")
+            verifiers = 0
+        if f.get("status") == "confirmed" and f.get("severity") in ("critical", "high") and verifiers < MIN_VERIFIERS_SERIOUS:
+            errors.append(f"{fid}: {f.get('severity')} findings need 'verifiers' >= {MIN_VERIFIERS_SERIOUS} "
+                          "(two independent verifiers reproduced it); otherwise lower to intermittent or re-verify")
+        if not isinstance(f.get("oracle"), str) or not f["oracle"].strip():
+            errors.append(f"{fid}: confirmed/intermittent findings need an 'oracle': what says this is wrong (a claim in "
+                          "the docs, a standard, the product's own behaviour elsewhere, or 'self-evident: <crash/data loss>'); "
+                          "see references/test-strategy.md §5")
+    if f.get("kind") == "security":
+        try:
+            if isinstance(f.get("confidence"), bool):
+                raise TypeError
+            conf = float(f.get("confidence"))
+            if not 0 <= conf <= 1:
+                raise ValueError
+        except (TypeError, ValueError):
+            errors.append(f"{fid}: security findings need 'confidence' between 0 and 1 (see references/security.md)")
+    if f.get("introduced", "unknown") not in INTRODUCED:
+        errors.append(f"{fid}: introduced must be one of {sorted(INTRODUCED)}")
+    if f.get("disposition") is not None and f.get("disposition") not in DISPOSITIONS:
+        errors.append(f"{fid}: disposition must be one of {sorted(DISPOSITIONS)} (filled in by a human after review)")
+    if f.get("priority") is not None and f.get("priority") not in PRIORITIES:
+        errors.append(f"{fid}: priority must be one of {PRIORITIES} (QA's suggestion; see references/test-strategy.md §7)")
+    elif f.get("priority") and f.get("severity") in DEFAULT_PRIORITY and f["priority"] != DEFAULT_PRIORITY[f["severity"]] \
+            and not str(f.get("priority_reason") or "").strip():
+        errors.append(f"{fid}: priority {f['priority']} differs from the usual {DEFAULT_PRIORITY[f['severity']]} for a "
+                      f"{f['severity']} finding; say why in 'priority_reason' (reach, visibility, workaround...)")
+    if f.get("workaround") is not None and not isinstance(f.get("workaround"), str):
+        errors.append(f"{fid}: workaround must be a sentence (or leave it out)")
+    pre = f.get("preconditions")
+    if pre is not None and not (isinstance(pre, list) and all(isinstance(x, str) for x in pre)):
+        errors.append(f"{fid}: preconditions must be a list of strings")
 
 
 def main() -> int:
@@ -54,16 +163,57 @@ def main() -> int:
     ap.add_argument("--top", type=int, default=10, help="how many findings to list under 'Fix first' (default 10)")
     a = ap.parse_args()
     run = Path(a.run_dir)
+    if not run.is_dir():
+        print(f"summarize.py: {run} is not a directory")
+        return 1
+    if a.previous and not (Path(a.previous) / "findings.jsonl").exists():
+        print(f"summarize.py: --previous {a.previous} has no findings.jsonl")
+        return 1
     errors: list[str] = []
+    run_root = run.resolve()
 
-    run_info = {}
+    # --- run.json: independence, smoke test, gates -------------------------------
+    run_info: dict = {}
     if (run / "run.json").exists():
-        run_info = json.loads((run / "run.json").read_text())
+        try:
+            run_info = json.loads((run / "run.json").read_text())
+        except json.JSONDecodeError as e:
+            errors.append(f"run.json is not valid JSON ({e})")
+        if not isinstance(run_info, dict):
+            errors.append("run.json must contain a JSON object")
+            run_info = {}
     else:
         errors.append("run.json missing: was preflight.py run for this directory?")
+    independence = run_info.get("independence")
+    if independence not in ("full", "partial", "none"):
+        errors.append("run.json 'independence' must be set to full, partial or none (see SKILL.md, Phase 1)")
+    smoke = run_info.get("smoke")
+    smoke_ok = isinstance(smoke, dict) and isinstance(smoke.get("passed"), bool)
+    if not smoke_ok:
+        errors.append('run.json \'smoke\' must record the smoke test, e.g. {"passed": true, "notes": "home page loads, '
+                      'existing_user logs in"} (references/test-strategy.md §1)')
+    elif not smoke["passed"] and not str(smoke.get("notes") or "").strip():
+        errors.append("run.json 'smoke' failed but has no 'notes': say what failed and what would unblock testing")
+    blocked = smoke_ok and smoke["passed"] is False
+    gates = dict(DEFAULT_GATES)
+    raw_gates = run_info.get("quality_gates") or {}
+    if not isinstance(raw_gates, dict):
+        errors.append("run.json 'quality_gates' must be an object; preflight.py writes it from the config")
+        raw_gates = {}
+    for k, v in raw_gates.items():
+        if k not in DEFAULT_GATES:
+            errors.append(f"run.json quality_gates.{k} is not a known gate; known: {sorted(DEFAULT_GATES)}")
+        elif k.startswith("max_") and v is not None and (isinstance(v, bool) or not isinstance(v, int) or v < 0):
+            errors.append(f"run.json quality_gates.{k} must be a whole number >= 0 or null; got {v!r}")
+        elif k == "min_coverage" and (isinstance(v, bool) or not isinstance(v, (int, float)) or not 0 <= v <= 1):
+            errors.append(f"run.json quality_gates.min_coverage must be between 0 and 1; got {v!r}")
+        elif k == "high_risks_tested" and not isinstance(v, bool):
+            errors.append(f"run.json quality_gates.high_risks_tested must be true or false; got {v!r}")
+        else:
+            gates[k] = v
 
     # --- findings ---------------------------------------------------------------
-    findings = []
+    findings: list[dict] = []
     fpath = run / "findings.jsonl"
     if not fpath.exists():
         errors.append("findings.jsonl missing")
@@ -76,57 +226,50 @@ def main() -> int:
             except json.JSONDecodeError as e:
                 errors.append(f"findings.jsonl line {n}: not valid JSON ({e})")
                 continue
-            fid = f.get("id", f"line {n}")
-            if not ID_RE.match(str(f.get("id", ""))):
-                errors.append(f"{fid}: id must look like QA-001")
-            for key in ("title", "where", "expected", "actual"):
-                if not str(f.get(key, "")).strip():
-                    errors.append(f"{fid}: '{key}' is empty")
-            if f.get("severity") not in SEVERITIES:
-                errors.append(f"{fid}: severity must be one of {SEVERITIES}")
-            if f.get("status") not in STATUSES:
-                errors.append(f"{fid}: status must be one of {sorted(STATUSES)}")
-            if f.get("kind") not in KINDS:
-                errors.append(f"{fid}: kind must be one of {sorted(KINDS)}")
-            if f.get("source") not in SOURCES:
-                errors.append(f"{fid}: source must be one of {sorted(SOURCES)}")
-            if f.get("status") == "unverified":
-                errors.append(f"{fid}: still 'unverified'. Run the verification pass and set confirmed / intermittent / not_reproduced")
-            if f.get("status") in ("confirmed", "intermittent"):
-                steps = f.get("steps") or []
-                if not isinstance(steps, list) or not steps:
-                    errors.append(f"{fid}: confirmed/intermittent findings need a non-empty 'steps' list")
-                ev = f.get("evidence") or []
-                if not ev:
-                    errors.append(f"{fid}: confirmed/intermittent findings need at least one evidence file")
-                for e in ev:
-                    if not (run / e).exists():
-                        errors.append(f"{fid}: evidence file not found: {e} (paths are relative to the run directory)")
-                if not re.match(r"^\d+/\d+$", str(f.get("repro", ""))):
-                    errors.append(f"{fid}: 'repro' must record attempts like '2/2' or '1/3'")
-                if f.get("status") == "confirmed" and f.get("severity") in ("critical", "high"):
-                    if int(f.get("verifiers", 0) or 0) < MIN_VERIFIERS_SERIOUS:
-                        errors.append(f"{fid}: {f.get('severity')} findings need 'verifiers' >= {MIN_VERIFIERS_SERIOUS} "
-                                      "(two independent verifiers reproduced it); otherwise lower to intermittent or re-verify")
-            if f.get("kind") == "security":
-                try:
-                    conf = float(f.get("confidence"))
-                    if not 0 <= conf <= 1:
-                        raise ValueError
-                except (TypeError, ValueError):
-                    errors.append(f"{fid}: security findings need 'confidence' between 0 and 1 (see references/security.md)")
-            if f.get("introduced", "unknown") not in INTRODUCED:
-                errors.append(f"{fid}: introduced must be one of {sorted(INTRODUCED)}")
-            if f.get("disposition") is not None and f.get("disposition") not in DISPOSITIONS:
-                errors.append(f"{fid}: disposition must be one of {sorted(DISPOSITIONS)} (filled in by a human after review)")
+            if not isinstance(f, dict):
+                errors.append(f"findings.jsonl line {n}: each line must be a JSON object")
+                continue
+            validate_finding(f, str(f.get("id", f"line {n}")), run, run_root, errors)
             findings.append(f)
-        ids = [f.get("id") for f in findings]
-        for dup in [i for i, c in Counter(ids).items() if c > 1]:
+        for dup in [i for i, c in Counter(f.get("id") for f in findings).items() if c > 1]:
             errors.append(f"{dup}: id used more than once")
     known_ids = {f.get("id") for f in findings}
+    status_of = {f.get("id"): f.get("status") for f in findings}
+
+    # --- risks ------------------------------------------------------------------
+    risks: dict[str, dict] = {}
+    rpath = run / "risks.csv"
+    if rpath.exists():
+        with rpath.open(newline="") as fh:
+            for n, row in enumerate(csv.DictReader(fh), 2):
+                rid = (row.get("id") or "").strip()
+                if not RISK_ID_RE.match(rid):
+                    errors.append(f"risks.csv line {n}: id must look like R1")
+                    continue
+                if rid in risks:
+                    errors.append(f"risks.csv line {n}: {rid} is used more than once")
+                    continue
+                for col in ("area", "risk"):
+                    if not (row.get(col) or "").strip():
+                        errors.append(f"risks.csv line {n}: '{col}' is empty")
+                scores = []
+                for col in ("likelihood", "impact"):
+                    val = (row.get(col) or "").strip()
+                    if val not in ("1", "2", "3"):
+                        errors.append(f"risks.csv line {n}: {col} must be 1, 2 or 3 "
+                                      "(text containing a comma must be in double quotes)")
+                    else:
+                        scores.append(int(val))
+                score = scores[0] * scores[1] if len(scores) == 2 else 0
+                risks[rid] = {**row, "id": rid, "score": score, "level": risk_level(score), "rows": []}
+    elif not blocked:
+        errors.append("risks.csv missing: write the risk analysis before testing (references/test-strategy.md §3)")
+    if not risks and not blocked and rpath.exists():
+        errors.append("risks.csv has no rows: list what could go wrong, with likelihood and impact "
+                      "(references/test-strategy.md §3)")
 
     # --- coverage -------------------------------------------------------------
-    coverage = []
+    coverage: list[dict] = []
     cpath = run / "coverage.csv"
     if not cpath.exists():
         errors.append("coverage.csv missing")
@@ -137,17 +280,36 @@ def main() -> int:
                 if res not in COVERAGE_RESULTS:
                     errors.append(f"coverage.csv line {n}: result must be one of {sorted(COVERAGE_RESULTS)}")
                     continue
-                ids = [i.strip() for i in (row.get("finding_ids") or "").replace(";", " ").split() if i.strip()]
+                row["result"] = res
+                ids = split_ids(row.get("finding_ids"))
                 if res == "fail" and not ids:
                     errors.append(f"coverage.csv line {n}: a 'fail' must list its finding id(s)")
                 for i in ids:
                     if i not in known_ids:
                         errors.append(f"coverage.csv line {n}: finding {i} is not in findings.jsonl")
+                if res == "fail" and ids and all(status_of.get(i) == "not_reproduced" for i in ids):
+                    errors.append(f"coverage.csv line {n}: 'fail' rests only on not_reproduced findings; "
+                                  "re-check it and record pass, or not_tested with the reason")
                 if res == "not_tested" and not (row.get("note") or "").strip():
                     errors.append(f"coverage.csv line {n}: 'not_tested' needs a reason in note")
+                for rid in split_ids(row.get("risk_ids")):
+                    if rid not in risks:
+                        errors.append(f"coverage.csv line {n}: risk {rid} is not in risks.csv "
+                                      "(a note containing a comma must be in quotes)")
+                    else:
+                        risks[rid]["rows"].append(row)
                 coverage.append(row)
         if not coverage:
             errors.append("coverage.csv has no rows: record what was and was not tested")
+
+    for r in risks.values():
+        tested_rows = [x for x in r["rows"] if x["result"] in ("pass", "fail")]
+        untested_rows = [x for x in r["rows"] if x["result"] == "not_tested"]
+        r["status"] = ("tested" if tested_rows and not untested_rows else "partial" if tested_rows else "not_tested")
+        r["why"] = "; ".join(sorted({(x.get("note") or "").strip() for x in untested_rows if (x.get("note") or "").strip()}))
+        if not r["rows"] and not blocked:
+            errors.append(f"{r['id']} is not linked to any check: list it in risk_ids of the coverage rows that test it, "
+                          "or add a not_tested row saying why it wasn't tested")
 
     # --- personas ----------------------------------------------------------------
     goals = []
@@ -162,10 +324,6 @@ def main() -> int:
                     if not str(row.get(col, "")).strip().isdigit():
                         errors.append(f"persona_goals.csv line {n}: {col} must be a whole number")
                 goals.append(row)
-
-    independence = run_info.get("independence")
-    if independence not in ("full", "partial", "none"):
-        errors.append("run.json 'independence' must be set to full, partial or none (see SKILL.md, Phase 1)")
 
     if errors:
         print("summarize.py: fix these and run again:\n- " + "\n- ".join(errors))
@@ -195,17 +353,63 @@ def main() -> int:
         score -= COVERAGE_PENALTY
     score = max(score, 0)
 
+    # --- release recommendation -------------------------------------------------------
+    no_go, unsure = [], []
+    for sev in SEVERITIES:
+        limit = gates.get(f"max_{sev}")
+        if limit is not None and by_sev.get(sev, 0) > limit:
+            no_go.append(f"{by_sev[sev]} counted {sev} finding(s); the gate allows {limit}")
+    if cov < float(gates["min_coverage"]):
+        unsure.append(f"coverage {cov:.0%} is below the {float(gates['min_coverage']):.0%} gate")
+    high_gaps = [r["id"] for r in risks.values() if r["level"] == "high" and r["status"] != "tested"]
+    if gates["high_risks_tested"] and high_gaps:
+        unsure.append(f"high risk(s) not fully tested: {', '.join(high_gaps)}")
+    if blocked:
+        verdict, reasons = "BLOCKED", [f"the smoke test failed: {smoke.get('notes')}"]
+    elif no_go:
+        verdict, reasons = "NO-GO", no_go + [f"also: {u}" for u in unsure]
+    elif unsure:
+        verdict, reasons = "INCONCLUSIVE", unsure + ["no finding gate was exceeded, but too little was tested to recommend shipping"]
+    else:
+        verdict, reasons = "GO", ["every quality gate passed: " + ", ".join(f"{k} {gate_text(k, v)}" for k, v in gates.items())]
+
     out = ["## Summary (generated by summarize.py)", "",
-           f"**Health score: {score}/100**, from confirmed and intermittent findings only. "
-           f"Not comparable across different depths or targets.", "",
-           "Score arithmetic: start at 100", *(lines or ["- no deductions"]), f"- = {score}", "",
-           "| Severity | Confirmed | Intermittent | Not reproduced |", "|---|---|---|---|"]
+           f"### Release recommendation: **{verdict}**"]
+    out += [f"- {r}" for r in reasons]
+    out += ["", "Advisory: worked out from the quality gates in run.json. A person owns the decision to ship.", ""]
+    if blocked:
+        out += ["**Health score: n/a**: the run was blocked at the smoke test, so there is nothing to score.", ""]
+    else:
+        out += [f"**Health score: {score}/100**, from confirmed and intermittent findings only. "
+                f"Not comparable across different depths or targets.", "",
+                "Score arithmetic: start at 100", *(lines or ["- no deductions"]), f"- = {score}", ""]
+    out += ["| Severity | Confirmed | Intermittent | Not reproduced |", "|---|---|---|---|"]
     for sev in SEVERITIES:
         c = Counter(f["status"] for f in findings if f["severity"] == sev and f not in needs_review)
         out.append(f"| {sev} | {c.get('confirmed', 0)} | {c.get('intermittent', 0)} | {c.get('not_reproduced', 0)} |")
+    kinds = Counter(f["kind"] for f in counted)
+    out += ["", "**Counted findings by kind:** " + (", ".join(f"{k} {n}" for k, n in kinds.most_common()) or "none")]
     out += ["", f"**Coverage:** {len(tested)} of {len(applicable)} applicable checks tested ({cov:.0%}); "
-                f"{sum(1 for r in coverage if r['result'] == 'na')} not applicable.", "",
-            f"**Independence of the new-user pass:** {independence}", ""]
+                f"{sum(1 for r in coverage if r['result'] == 'na')} not applicable."]
+    if risks:
+        parts = []
+        for lvl in ("high", "medium", "low"):
+            group = [r for r in risks.values() if r["level"] == lvl]
+            if group:
+                parts.append(f"{lvl} {sum(1 for r in group if r['status'] == 'tested')}/{len(group)}")
+        out += ["", "**Risks fully tested:** " + " · ".join(parts) + " (risks.csv; level = likelihood × impact)"]
+    out += ["", f"**Smoke test:** {'passed' if smoke['passed'] else 'FAILED'}"
+                + (f" ({smoke['notes']})" if str(smoke.get("notes") or "").strip() else ""),
+            "", f"**Independence of the new-user pass:** {independence}", ""]
+    residual = sorted((r for r in risks.values() if r["status"] != "tested"),
+                      key=lambda r: (-r["score"], int(r["id"][1:])))
+    if residual:
+        out.append("### Residual risk (not fully tested)")
+        for r in residual:
+            state = "partly tested" if r["status"] == "partial" else "not tested"
+            out.append(f"- {r['id']} [{r['level']}, {r['likelihood']}×{r['impact']}] {r['area']}: {r['risk']}. "
+                       f"{state.capitalize()}" + (f": {r['why']}" if r["why"] else ""))
+        out.append("")
     not_tested = [r for r in coverage if r["result"] == "not_tested"]
     out.append("### Not tested")
     out += [f"- {r['area']} / {r['check']}: {r['note']}" for r in not_tested] or ["- (everything applicable was tested)"]
@@ -228,11 +432,15 @@ def main() -> int:
     else:
         out += ["", "**State-changing actions logged:** none recorded (logs/actions.jsonl missing)"]
     sev_rank = {s: i for i, s in enumerate(SEVERITIES)}
-    first = sorted(counted, key=lambda f: (sev_rank[f["severity"]], f["status"] != "confirmed",
+
+    def priority(f: dict) -> str:
+        return f.get("priority") or DEFAULT_PRIORITY[f["severity"]]
+    first = sorted(counted, key=lambda f: (PRIORITIES.index(priority(f)), sev_rank[f["severity"]], f["status"] != "confirmed",
                                            f.get("introduced") == "pre_existing", f["id"]))[:a.top]
     if first:
         out += ["", f"### Fix first (top {len(first)})"]
-        out += [f"{i}. **{f['id']}** [{f['severity']}] {f['title']} ({f['where']})" for i, f in enumerate(first, 1)]
+        out += [f"{i}. **{f['id']}** [{priority(f)} · {f['severity']}] {f['title']} ({f['where']})"
+                for i, f in enumerate(first, 1)]
     spend = run_info.get("spend") or {}
     if spend:
         cap = spend.get("cap_usd")
@@ -245,7 +453,8 @@ def main() -> int:
     for f in sorted(docs, key=lambda f: (sev_rank[f["severity"]], f["id"])):
         docs_lines += [f"## {f['id']}: {f['title']}", f"- Where: {f['where']}", f"- Severity: {f['severity']}",
                        f"- The docs say / expected: {f['expected']}", f"- What happened: {f['actual']}",
-                       "- Steps: " + "; ".join(f.get("steps") or []), ""]
+                       f"- Source: {f.get('oracle', '')}",
+                       "- Steps: " + "; ".join(str(x) for x in f.get("steps") or []), ""]
     (run / "docs-issues.md").write_text("\n".join(docs_lines) + "\n")
     intro = Counter(f.get("introduced", "unknown") for f in counted)
     if intro.get("pre_existing"):
@@ -260,13 +469,18 @@ def main() -> int:
         out += [f"- {c}: {', '.join(ids)}" for c, ids in sorted(classes.items())]
     if a.previous:
         prev_path = Path(a.previous) / "findings.jsonl"
-        if not prev_path.exists():
-            print(f"summarize.py: --previous {a.previous} has no findings.jsonl", file=sys.stderr)
-            return 1
+
         def key(f: dict) -> str:
             return str(f.get("fingerprint") or f.get("title", "")).strip().lower()
-        prev = [json.loads(l) for l in prev_path.read_text().splitlines() if l.strip()]
-        prev = {key(f): f for f in prev if f.get("status") in ("confirmed", "intermittent")}
+        prev_rows = []
+        for line in prev_path.read_text().splitlines():
+            try:
+                row = json.loads(line) if line.strip() else None
+            except json.JSONDecodeError:
+                row = None
+            if isinstance(row, dict):
+                prev_rows.append(row)
+        prev = {key(f): f for f in prev_rows if f.get("status") in ("confirmed", "intermittent")}
         now = {key(f): f for f in counted}
         new = [now[k]["id"] for k in now if k not in prev]
         same = [f"{now[k]['id']} (was {prev[k].get('id')})" for k in now if k in prev]
@@ -277,8 +491,9 @@ def main() -> int:
                 "- Not reported this run (fixed, or not re-tested: check coverage before calling it fixed):"]
         out += [f"  - {g}" for g in gone] or ["  - none"]
     (run / "summary.md").write_text("\n".join(out) + "\n")
-    print(f"summary written to {run / 'summary.md'}: score {score}/100, coverage {cov:.0%}, "
-          f"{len(counted)} counted findings, {len(not_tested)} checks not tested")
+    print(f"summary written to {run / 'summary.md'}: recommendation {verdict}, "
+          + (f"score {score}/100, " if not blocked else "")
+          + f"coverage {cov:.0%}, {len(counted)} counted findings, {len(not_tested)} checks not tested")
     return 0
 
 

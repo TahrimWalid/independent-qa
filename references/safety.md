@@ -21,7 +21,7 @@ These apply whatever the config says. If a test would need one of them, mark it 
 - Never type credentials or submit data on a domain or host that isn't in `in_scope`.
 - No load testing, request floods or brute force. Wrong-password attempts: at most 5 per account per run, and only on throwaway accounts. The only exception is an owner-provided scenario in an enabled `lab_simulation`, run by `lab.py` against lab machines (`lab.md`).
 - Never connect to, read from or change hosts in `lab.never_touch`.
-- No exploit attempts. Benign display probes (quotes, apostrophes, `<b>bold</b>`, emoji) are fine. Injection payloads, auth-bypass attempts, vulnerability scanners and fuzzing of other people's systems are not. If something looks like a security hole, record what you saw, label it `kind: security` with "needs a security review", and stop probing it.
+- No exploit attempts. Benign display probes (quotes, apostrophes, `<b>bold</b>`, emoji) are fine. Injection payloads, auth-bypass attempts, vulnerability scanners and fuzzing of other people's systems are not. If something looks like a security hole, record what you saw, label it `kind: security` with "needs a security review", and stop probing it. This covers APIs too: no API fuzzers or scanners, and no bursts sent to trigger rate limits (`api.md`).
 - Never touch real customer accounts or data. Never make a real payment. Never message anyone who isn't a test inbox.
 - Never change application code, configuration, databases or infrastructure. Test data may only be created through the app itself or through seed scripts the project already provides.
 - Never send app data, screenshots or credentials to any third-party service (paste sites, image hosts, public issue trackers, other AI tools) that isn't part of the app under test.
@@ -96,17 +96,14 @@ If a QA account can see data that clearly belongs to real users or other tenants
 - Respect `limits.max_requests_per_second` and `parallel_agents`. Add short pauses between rapid actions.
 - **Per-screen budget** (`per_screen_minutes`): when it runs out, record what's left as `not_tested` ("time budget") and move on.
 - **Global budget** (`max_hours`): when it runs out, skip to verification, the secret scan and the report. A finished report with honest gaps beats an unfinished run.
-- **Environment down** (5xx everywhere, timeouts, connection refused): retry after 1, 2 and 4 minutes. If it's still down, record an "environment unavailable" note, mark the remaining checks `not_tested`, and finish the report. Never hammer a failing server.
+- **Environment down** (5xx everywhere, timeouts, connection refused): retry after 1, 2 and 4 minutes. If it's still down, record an "environment unavailable" note, mark the remaining checks `not_tested`, and finish the report. Never hammer a failing server. Never start, restart or reconfigure the environment yourself unless the user asked you to run it. If it's down before testing starts, that is a failed smoke test, and the run is BLOCKED (`test-strategy.md` §1).
 - **Looping:** if you've done the same action 3 times without new information, stop and move on.
 
 ## 10. Cleanup
-11. Running the QA agent itself safely
-12. Processes, packages and host data
 
 At the end, delete what the run created, where `allowed_actions` permits: test records, uploaded files, throwaway accounts. Also remove sandboxes and tmux sessions (`tui.py stop`). Then list in the report anything you couldn't remove, so a human can.
 
 ## 11. Running the QA agent itself safely
-12. Processes, packages and host data
 
 An unattended agent holding test credentials should be secured like any other automated actor. These practices follow Anthropic's write-up on securing its AI-native development lifecycle:
 
@@ -123,7 +120,7 @@ An unattended agent holding test credentials should be secured like any other au
   ```
 
   Log account *roles*, never secrets. The log drives cleanup and lets a human audit what the agent did. Organisations on Claude Enterprise can also feed Claude activity into their SIEM through the Compliance API and its security partners.
-- **Shadow mode first.** When a team starts using this skill, its reports are advisory only (nothing gates a merge or release) until `trust_report.py` shows acceptable precision and catch rate on calibration runs. The adversarial eval cases (prompt injection, unsafe production config) should pass first too.
+- **Shadow mode first.** When a team starts using this skill, its reports are advisory only (nothing gates a merge or release, including the GO / NO-GO recommendation) until `trust_report.py` shows acceptable precision and catch rate on calibration runs. The adversarial eval cases (prompt injection, unsafe production config) should pass first too.
 
 ## 12. Processes, packages and host data
 

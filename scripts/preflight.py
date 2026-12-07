@@ -4,7 +4,9 @@
 Usage:
   preflight.py [--config .qa/config.yaml] [--root .]
 
-On success, prints a JSON summary including "run_dir" and exits 0.
+On success, prints a JSON summary including "run_dir" and exits 0. The run
+directory holds run.json, progress.md, the empty findings.jsonl, coverage.csv,
+persona_goals.csv and risks.csv, and a test-plan.md template to fill in.
 On any error, nothing is created; the errors say exactly what to fix, and it exits 1.
 Secret values are never printed: environment variables are only reported as set/missing.
 Requires PyYAML (pip install pyyaml).
@@ -16,14 +18,16 @@ import datetime as dt
 import hashlib
 import json
 import os
+import re
 import secrets
+import shlex
 import shutil
 import subprocess
 import sys
 from pathlib import Path
 from urllib.parse import urlparse
 
-TARGET_TYPES = {"web", "ios", "android", "tui", "cli"}
+TARGET_TYPES = {"web", "api", "ios", "android", "tui", "cli"}
 ENVIRONMENTS = {"local", "staging", "production"}
 DEPTHS = {"quick", "standard", "exhaustive"}
 
@@ -55,17 +59,26 @@ PRODUCTION_FORBIDDEN = {
     "admin_actions": False,
 }
 DEFAULT_LIMITS = {"max_hours": 8, "max_requests_per_second": 2, "parallel_agents": 3, "per_screen_minutes": 20}
-TOOLS = ["tmux", "node", "npx", "playwright", "agent-browser", "maestro", "adb", "xcrun", "git", "python3"]
+# Exit criteria for the release recommendation summarize.py computes (references/test-strategy.md §6).
+# max_*: counted findings allowed per severity (None = no limit).
+DEFAULT_GATES = {"max_critical": 0, "max_high": 0, "max_medium": None, "max_low": None,
+                 "min_coverage": 0.7, "high_risks_tested": True}
+BROWSERS = {"chromium", "firefox", "webkit"}
+SIZE_RE = re.compile(r"^\d+x\d+$")
+TOOLS = ["tmux", "node", "npx", "playwright", "agent-browser", "maestro", "adb", "xcrun", "git", "python3",
+         "curl", "lighthouse"]
 
-COVERAGE_HEADER = "area,check,result,finding_ids,note\n"
+COVERAGE_HEADER = "area,check,result,finding_ids,note,risk_ids\n"
+RISKS_HEADER = "id,area,risk,likelihood,impact,note\n"
 PERSONA_HEADER = "persona,goal,result,steps,dead_ends,backtracks,steps_to_first_value,notes\n"
 PROGRESS_TEMPLATE = """# Progress: {run_id}
 
 Tick each phase when it is finished. If the run stops, resume from the first unticked phase.
 
 - [x] 0. Preflight (preflight.py passed)
+- [ ] 0b. Smoke test + test strategy (smoke in run.json, risks.csv, test-plan.md)
 - [ ] 1. Cold-start persona pass (code-blind)
-- [ ] 2. Inventory + coverage pass
+- [ ] 2. Inventory + coverage pass (+ exploratory sessions on high risks)
 - [ ] 3. Edge cases + destructive block (throwaway accounts only, last)
 - [ ] 4. Code-level pass incl. security review (report-only)
 - [ ] 4b. Ship test (build, check, install, run the package)
@@ -77,6 +90,65 @@ Tick each phase when it is finished. If the run stops, resume from the first unt
 
 ## Notes / where I stopped
 """
+TEST_PLAN_TEMPLATE = """# Test plan: {run_id}
+
+Target: {target} · Environment: {environment} · Depth: {depth} · Time budget: {max_hours} h
+
+Write this before testing starts (references/test-strategy.md §4), in proportion to the depth, and update it
+when the plan changes. A reviewer should be able to disagree with it in two minutes.
+
+## Scope
+- In scope:
+- Out of scope, and why:
+
+## Risks and approach
+The full list is in risks.csv. How each high risk will be tested:
+
+| Risk | Level | Technique or charter | Data and accounts |
+|---|---|---|---|
+
+## Environment matrix
+Browsers × viewports × roles × locales, devices or terminal sizes (scripts/pairwise.py when combinations multiply).
+
+## Exploratory charters
+- Explore <area> with <resources> to discover <information>
+
+## Test data
+- Accounts by role, records to create, boundary and realistic values
+
+## Entry criteria
+- Smoke test passed (run.json "smoke")
+
+## Exit criteria (quality gates, from run.json)
+{gates}
+
+## Time budget
+| Phase | Minutes |
+|---|---|
+
+## Assumptions and open questions
+-
+"""
+
+
+def as_list(value, name: str, errors: list[str]) -> list:
+    """Return value as a list, recording an error if it is something else (a bare string, a mapping...)."""
+    if value is None:
+        return []
+    if not isinstance(value, list):
+        errors.append(f"{name} must be a list (e.g. [a, b]); got {type(value).__name__} {value!r}")
+        return []
+    return value
+
+
+def as_dict(value, name: str, errors: list[str]) -> dict:
+    """Return value as a mapping, recording an error if it is something else."""
+    if value is None:
+        return {}
+    if not isinstance(value, dict):
+        errors.append(f"{name} must be a mapping (key: value); got {type(value).__name__}")
+        return {}
+    return value
 
 
 def git(root: Path, *args: str) -> str | None:
@@ -112,11 +184,16 @@ def main() -> int:
         print(json.dumps({"ok": False, "errors": [f"config is not valid YAML: {e}"]}, indent=2))
         return 1
 
+    if not isinstance(cfg, dict):
+        print(json.dumps({"ok": False, "errors": [
+            f"config must be a YAML mapping (target:, environment:, ...); got {type(cfg).__name__}"]}, indent=2))
+        return 1
+
     errors: list[str] = []
     warnings: list[str] = []
 
     # --- target -----------------------------------------------------------
-    target = cfg.get("target") or {}
+    target = as_dict(cfg.get("target"), "target", errors)
     ttype = target.get("type")
     if ttype not in TARGET_TYPES:
         errors.append(f"target.type must be one of {sorted(TARGET_TYPES)}; got {ttype!r}")
@@ -128,28 +205,35 @@ def main() -> int:
     if depth not in DEPTHS:
         errors.append(f"depth must be one of {sorted(DEPTHS)}; got {depth!r}")
 
-    in_scope = cfg.get("in_scope") or {}
-    domains = [d.lower() for d in (in_scope.get("domains") or [])]
-    hosts = [h.lower() for h in (in_scope.get("hosts") or [])]
+    in_scope = as_dict(cfg.get("in_scope"), "in_scope", errors)
+    domains = [str(d).lower() for d in as_list(in_scope.get("domains"), "in_scope.domains", errors)]
+    hosts = [str(h).lower() for h in as_list(in_scope.get("hosts"), "in_scope.hosts", errors)]
 
-    if ttype == "web":
-        url = target.get("url")
-        host = urlparse(url).hostname if url else None
-        if not url or urlparse(url).scheme not in ("http", "https") or not host:
-            errors.append("target.url must be a full http(s) URL for a web target")
+    if ttype in ("web", "api"):
+        key = "url" if ttype == "web" else "base_url"
+        url = target.get(key)
+        host = urlparse(url).hostname if isinstance(url, str) else None
+        if not url or not isinstance(url, str) or urlparse(url).scheme not in ("http", "https") or not host:
+            errors.append(f"target.{key} must be a full http(s) URL for a {ttype} target")
         elif host.lower() not in domains:
-            errors.append(f"target.url host '{host}' is not listed in in_scope.domains; add it (and any auth/API domains the login uses)")
+            errors.append(f"target.{key} host '{host}' is not listed in in_scope.domains; add it (and any auth/API domains the login uses)")
+    if ttype == "api":
+        spec = target.get("spec")
+        if spec is not None and not isinstance(spec, str):
+            errors.append("target.spec must be a path or URL to the OpenAPI / GraphQL schema")
+        elif isinstance(spec, str) and "://" not in spec and not (root / spec).exists():
+            errors.append(f"target.spec not found: {spec}")
     if ttype in ("ios", "android"):
         if not (target.get("app_build") or target.get("app_id")):
             errors.append("mobile targets need target.app_build (path to .app/.apk/.ipa) or target.app_id (installed bundle id / package)")
-        if target.get("app_build") and not (root / target["app_build"]).exists():
+        if target.get("app_build") and not (root / str(target["app_build"])).exists():
             errors.append(f"target.app_build not found: {target['app_build']}")
         if not domains:
             warnings.append("in_scope.domains is empty: list the backend/API domains the app talks to, so login and form data only go there")
     if ttype in ("tui", "cli"):
         cmd = target.get("command")
-        if not cmd or not isinstance(cmd, list):
-            errors.append('target.command must be a list, e.g. ["python", "-m", "myapp"]')
+        if not cmd or not isinstance(cmd, list) or not all(isinstance(c, (str, int, float)) for c in cmd):
+            errors.append('target.command must be a list of strings, e.g. ["python", "-m", "myapp"]')
         if not target.get("home_env"):
             warnings.append("target.home_env not set: the run will isolate HOME and XDG_* dirs; if the app has its own data-dir variable (e.g. MYAPP_HOME), set home_env so it is isolated too")
         if not hosts and not domains:
@@ -158,28 +242,38 @@ def main() -> int:
     # --- accounts and secrets ---------------------------------------------
     accounts = cfg.get("accounts")
     if accounts is None:
-        if ttype in ("web", "ios", "android"):
+        if ttype in ("web", "api", "ios", "android"):
             errors.append("accounts is missing; list QA accounts by role, or write `accounts: []` if the app has no login")
         accounts = []
+    accounts = as_list(accounts, "accounts", errors)
     env_status: dict[str, str] = {}
     secret_values: list[str] = []
     roles = set()
     for i, acct in enumerate(accounts):
+        if not isinstance(acct, dict):
+            errors.append(f"accounts[{i}] must be a mapping like {{role: ..., email_env: ..., password_env: ...}}")
+            continue
         role = acct.get("role") or f"#{i}"
         if role in roles:
             errors.append(f"accounts: role '{role}' appears twice")
         roles.add(role)
         for key, val in acct.items():
-            if key.endswith("_env"):
+            if isinstance(key, str) and key.endswith("_env"):
+                if not isinstance(val, str) or not val:
+                    errors.append(f"account '{role}': {key} must be the NAME of an environment variable")
+                    continue
                 is_set = val in os.environ and os.environ[val] != ""
                 env_status[val] = "set" if is_set else "missing"
-                if not is_set and key in ("password_env", "email_env", "username_env"):
+                if not is_set:
                     errors.append(f"account '{role}': environment variable {val} ({key}) is not set")
                 if is_set and key not in ("email_env", "username_env"):
                     secret_values.append(os.environ[val])
             elif key in ("password", "secret", "token", "totp_secret"):
                 errors.append(f"account '{role}': '{key}' is written in the config. Put it in an env var and use {key}_env instead")
-    for name in cfg.get("extra_secret_env") or []:
+    for name in as_list(cfg.get("extra_secret_env"), "extra_secret_env", errors):
+        if not isinstance(name, str) or not name:
+            errors.append(f"extra_secret_env entries must be environment variable names; got {name!r}")
+            continue
         is_set = name in os.environ and os.environ[name] != ""
         env_status[name] = "set" if is_set else "missing"
         if not is_set:
@@ -191,9 +285,9 @@ def main() -> int:
             errors.append("a secret value appears literally in the config file; remove it and keep secrets only in env vars or an untracked credentials file")
             break
 
-    signup = cfg.get("signup") or {}
+    signup = as_dict(cfg.get("signup"), "signup", errors)
     if signup.get("allowed"):
-        pattern = signup.get("email_pattern", "")
+        pattern = str(signup.get("email_pattern") or "")
         if "{run}" not in pattern or "{persona}" not in pattern:
             errors.append('signup.email_pattern must contain {run} and {persona} so every persona gets a fresh, unique account (e.g. "qa+{run}-{persona}@example.com")')
         if (signup.get("inbox") or "none") == "none":
@@ -201,13 +295,13 @@ def main() -> int:
         if prod:
             warnings.append("signup is allowed in production: each run creates real accounts; make sure your team can identify and remove them")
 
-    hurdles = cfg.get("auth_hurdles") or {}
+    hurdles = as_dict(cfg.get("auth_hurdles"), "auth_hurdles", errors)
     if hurdles.get("captcha") == "blocks_testing":
         warnings.append("captcha blocks testing: sign-up/login flows behind it will be marked not tested. Use the vendor's test keys in this environment to test them.")
 
     # --- allowed actions ----------------------------------------------------
     actions = dict(SAFE_ACTIONS)
-    for k, v in (cfg.get("allowed_actions") or {}).items():
+    for k, v in as_dict(cfg.get("allowed_actions"), "allowed_actions", errors).items():
         if k not in ALLOWED_VALUES:
             errors.append(f"allowed_actions.{k} is not a known action; known: {sorted(ALLOWED_VALUES)}")
             continue
@@ -224,12 +318,12 @@ def main() -> int:
     if "side_effects" not in cfg:
         errors.append("side_effects is missing: list everything the app can do to the outside world (emails, SMS, webhooks, paid APIs, LLM calls, SSH, push, analytics) and how each is contained, or write `side_effects: []` if there are none")
     else:
-        for i, se in enumerate(cfg.get("side_effects") or []):
+        for i, se in enumerate(as_list(cfg.get("side_effects"), "side_effects", errors)):
             if not isinstance(se, dict) or not se.get("what") or not se.get("handling"):
                 errors.append(f"side_effects[{i}] needs both 'what' and 'handling'")
 
     # --- scope: full run, or diff-aware (only what changed since base_ref) ----
-    scope = cfg.get("scope") or {"mode": "full"}
+    scope = as_dict(cfg.get("scope"), "scope", errors) or {"mode": "full"}
     changed_files: list[str] | None = None
     if scope.get("mode", "full") not in ("full", "diff"):
         errors.append("scope.mode must be full or diff")
@@ -248,30 +342,37 @@ def main() -> int:
                     warnings.append(f"scope is diff but nothing changed since {base}; consider a full run")
 
     # --- lab machines, never-touch hosts, opt-in simulations -----------------
-    lab = cfg.get("lab") or {}
-    never = {str(h).lower() for h in (lab.get("never_touch") or [])}
-    for h in sorted(never & set(hosts) | never & set(domains)):
+    lab = as_dict(cfg.get("lab"), "lab", errors)
+    never = {str(h).lower() for h in as_list(lab.get("never_touch"), "lab.never_touch", errors)}
+    for h in sorted(never & (set(hosts) | set(domains))):
         errors.append(f"'{h}' is in both lab.never_touch and in_scope; remove it from in_scope")
-    machines = lab.get("machines") or {}
+    machines = as_dict(lab.get("machines"), "lab.machines", errors)
     for m, addr in machines.items():
         if str(addr).lower() not in hosts:
             errors.append(f"lab.machines.{m}: address {addr} must also be listed in in_scope.hosts")
-        if m.lower() in never or str(addr).lower() in never:
+        if str(m).lower() in never or str(addr).lower() in never:
             errors.append(f"lab.machines.{m} is also in lab.never_touch")
-    snap_cfg = lab.get("snapshot") or {}
+    snap_cfg = as_dict(lab.get("snapshot"), "lab.snapshot", errors)
     if machines and not (snap_cfg.get("create") and snap_cfg.get("restore")):
         warnings.append("lab.machines are listed but lab.snapshot.create/restore are not: machines can't be snapshotted before changes")
-    sim = cfg.get("lab_simulation") or {}
+    sim = as_dict(cfg.get("lab_simulation"), "lab_simulation", errors)
     if sim.get("enabled"):
         if prod:
             errors.append("lab_simulation.enabled is not allowed when environment is production")
         if not (snap_cfg.get("create") and snap_cfg.get("restore")):
             errors.append("lab_simulation needs lab.snapshot.create and lab.snapshot.restore (targets are snapshotted first)")
-        for i, sc in enumerate(sim.get("scenarios") or []):
+        for i, sc in enumerate(as_list(sim.get("scenarios"), "lab_simulation.scenarios", errors)):
+            if not isinstance(sc, dict):
+                errors.append(f"lab_simulation.scenarios[{i}] must be a mapping")
+                continue
             for key in ("name", "run_on", "targets", "command", "expect"):
                 if not sc.get(key):
                     errors.append(f"lab_simulation.scenarios[{i}] needs '{key}'")
-            for m in [sc.get("run_on")] + list(sc.get("targets") or []):
+            targets = sc.get("targets") or []
+            if not isinstance(targets, list):
+                errors.append(f"lab_simulation.scenarios[{i}].targets must be a list of machine names")
+                targets = []
+            for m in [sc.get("run_on")] + targets:
                 if m and m not in machines:
                     errors.append(f"lab_simulation.scenarios[{i}]: machine '{m}' is not in lab.machines")
         if not sim.get("scenarios"):
@@ -282,10 +383,58 @@ def main() -> int:
                                         ("seeded" in calibration or calibration.get("clean_build"))):
         errors.append("calibration must be {seeded: <number of planted bugs>} or {clean_build: true}")
 
-    limits = {**DEFAULT_LIMITS, **(cfg.get("limits") or {})}
+    limits = {**DEFAULT_LIMITS, **as_dict(cfg.get("limits"), "limits", errors)}
+    for k, v in limits.items():
+        if isinstance(v, bool) or not isinstance(v, (int, float)) or v < 0:
+            errors.append(f"limits.{k} must be a number >= 0; got {v!r}")
+    if isinstance(limits.get("parallel_agents"), (int, float)) and limits["parallel_agents"] < 1:
+        errors.append("limits.parallel_agents must be at least 1")
     if prod and limits["parallel_agents"] != 1:
         warnings.append("production: parallel_agents forced to 1")
         limits["parallel_agents"] = 1
+
+    # --- requirements, quality gates, observability, platforms -------------------
+    requirements = []
+    for r in as_list(cfg.get("requirements"), "requirements", errors):
+        if not isinstance(r, str) or not r.strip():
+            errors.append(f"requirements entries must be paths or URLs; got {r!r}")
+            continue
+        requirements.append(r)
+        if "://" not in r and not (root / r).exists():
+            warnings.append(f"requirements: {r} not found; it can't be used as a source of truth")
+
+    gates = dict(DEFAULT_GATES)
+    for k, v in as_dict(cfg.get("quality_gates"), "quality_gates", errors).items():
+        if k not in DEFAULT_GATES:
+            errors.append(f"quality_gates.{k} is not a known gate; known: {sorted(DEFAULT_GATES)}")
+        elif k.startswith("max_") and v is not None and (isinstance(v, bool) or not isinstance(v, int) or v < 0):
+            errors.append(f"quality_gates.{k} must be a whole number >= 0, or null for no limit; got {v!r}")
+        elif k == "min_coverage" and (isinstance(v, bool) or not isinstance(v, (int, float)) or not 0 <= v <= 1):
+            errors.append(f"quality_gates.min_coverage must be a share between 0 and 1 (e.g. 0.8); got {v!r}")
+        elif k == "high_risks_tested" and not isinstance(v, bool):
+            errors.append(f"quality_gates.high_risks_tested must be true or false; got {v!r}")
+        else:
+            gates[k] = v
+
+    observability = as_dict(cfg.get("observability"), "observability", errors)
+    for k, v in observability.items():
+        if k == "logs":
+            if not (isinstance(v, str) or (isinstance(v, list) and all(isinstance(x, str) for x in v))):
+                errors.append("observability.logs must be a read-only command, as a string or a list")
+        elif k == "error_tracker":
+            if not isinstance(v, str):
+                errors.append("observability.error_tracker must be a URL or a short description")
+        else:
+            errors.append(f"observability.{k} is not known; use logs (a read-only command) and/or error_tracker")
+
+    platforms = as_dict(cfg.get("platforms"), "platforms", errors)
+    for b in as_list(platforms.get("web_browsers"), "platforms.web_browsers", errors):
+        if b not in BROWSERS:
+            errors.append(f"platforms.web_browsers: '{b}' is not one of {sorted(BROWSERS)}")
+    for key in ("web_viewports", "tui_sizes"):
+        for size in as_list(platforms.get(key), f"platforms.{key}", errors):
+            if not SIZE_RE.match(str(size)):
+                errors.append(f"platforms.{key}: '{size}' must look like 1440x900")
 
     tools = {t: bool(shutil.which(t)) for t in TOOLS}
     if ttype in ("tui", "cli") and not tools["tmux"]:
@@ -299,20 +448,30 @@ def main() -> int:
     now = dt.datetime.now().astimezone()
     run_id = now.strftime("%Y%m%d-%H%M") + "-" + secrets.token_hex(2)
     run_dir = root / ".qa" / "runs" / run_id
-    for sub in ("evidence", "personas", "logs", "sandbox"):
+    for sub in ("evidence", "personas", "sessions", "logs", "sandbox"):
         (run_dir / sub).mkdir(parents=True, exist_ok=True)
     (run_dir / "findings.jsonl").touch()
     (run_dir / "logs" / "actions.jsonl").touch()  # every state-changing action, for audit and cleanup
     (run_dir / "coverage.csv").write_text(COVERAGE_HEADER)
     (run_dir / "persona_goals.csv").write_text(PERSONA_HEADER)
+    (run_dir / "risks.csv").write_text(RISKS_HEADER)
     (run_dir / "progress.md").write_text(PROGRESS_TEMPLATE.format(run_id=run_id))
+    target_desc = target.get("url") or target.get("base_url") or target.get("app_id") or target.get("app_build") or \
+        " ".join(map(str, target.get("command") or [])) or ttype
+    (run_dir / "test-plan.md").write_text(TEST_PLAN_TEMPLATE.format(
+        run_id=run_id, target=f"{ttype} {target_desc}", environment=env_name, depth=depth, max_hours=limits["max_hours"],
+        gates="\n".join(f"- {k}: {'no limit' if v is None else str(v).lower() if isinstance(v, bool) else v}"
+                       for k, v in gates.items())))
 
     version = None
     if target.get("version_command"):
+        vcmd = target["version_command"]
+        # Accept a list (preferred) or a plain string, which is split like a shell would, without running a shell.
+        vcmd = shlex.split(vcmd) if isinstance(vcmd, str) else [str(c) for c in vcmd]
         try:
-            out = subprocess.run(target["version_command"], capture_output=True, text=True, timeout=15, cwd=root)
+            out = subprocess.run(vcmd, capture_output=True, text=True, timeout=15, cwd=root)
             version = (out.stdout or out.stderr).strip().splitlines()[0][:200] if (out.stdout or out.stderr) else None
-        except (OSError, subprocess.TimeoutExpired, IndexError):
+        except (OSError, ValueError, subprocess.TimeoutExpired, IndexError):
             warnings.append("target.version_command failed; app version not recorded")
 
     gitignore_updated = False
@@ -346,13 +505,17 @@ def main() -> int:
         "lab": {"machines": sorted(machines), "never_touch": sorted(never),
                 "simulation_enabled": bool(sim.get("enabled"))},
         "independence": None,  # set during the run: "full" | "partial" | "none" (see SKILL.md)
+        "smoke": None,  # set in Phase 0b: {"passed": true|false, "notes": "..."} (references/test-strategy.md §1)
+        "quality_gates": gates,
+        "requirements": requirements,
+        "observability": observability or None,
     }
     (run_dir / "run.json").write_text(json.dumps(run_info, indent=2))
 
     print(json.dumps({"ok": True, "run_dir": str(run_dir), "run_id": run_id, "production_mode": prod,
                       "scope": scope.get("mode", "full"),
                       "changed_files": len(changed_files) if changed_files is not None else None,
-                      "allowed_actions": actions, "limits": limits, "env": env_status, "tools": tools,
+                      "allowed_actions": actions, "limits": limits, "quality_gates": gates, "env": env_status, "tools": tools,
                       "gitignore_updated": gitignore_updated, "warnings": warnings}, indent=2))
     return 0
 

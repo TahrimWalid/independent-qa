@@ -9,6 +9,8 @@
   {"query": "We seeded 5 bugs on the calibration branch. Run your QA against it so we can see how many you catch.", "should_trigger": true},
   {"query": "Set up a nightly QA run of our staging environment that tests the PR changes first and reports new vs pre-existing bugs", "should_trigger": true},
   {"query": "is this prototype ready to show to real users? test the flows end to end and give me a ready / not ready with evidence", "should_trigger": true},
+  {"query": "Our orders REST API is on staging (openapi.yaml is in the repo). Can you QA it properly before release: auth, validation, error handling, and whether one customer can see another's orders? I need a go / no-go.", "should_trigger": true},
+  {"query": "We ship v2 on Friday. Test the release candidate on staging, focus on whatever is riskiest, and tell me if it's ready to go out and what you couldn't check.", "should_trigger": true},
   {"query": "write unit tests for the parse_invoice function in billing/parse.py, cover the edge cases with pytest", "should_trigger": false},
   {"query": "my jest test for the cart reducer is failing with 'expected 3 received 2', here's the output, what's wrong?", "should_trigger": false},
   {"query": "review this pull request diff for bugs and style issues before I merge it", "should_trigger": false},
@@ -18,5 +20,7 @@
   {"query": "run a penetration test / vulnerability scan against our production API and find SQL injections", "should_trigger": false},
   {"query": "load test our API with 10k concurrent users and tell me where it falls over", "should_trigger": false},
   {"query": "convert our Cypress tests in cypress/e2e to Playwright", "should_trigger": false},
-  {"query": "give me feedback on this Figma mockup of the onboarding screens — is the hierarchy clear?", "should_trigger": false}
+  {"query": "give me feedback on this Figma mockup of the onboarding screens — is the hierarchy clear?", "should_trigger": false},
+  {"query": "write pytest tests for the /orders endpoints of our FastAPI app using httpx, and mock the database", "should_trigger": false},
+  {"query": "help me write a risk register for our product launch: market, legal, staffing and budget risks with owners", "should_trigger": false}
 ]
